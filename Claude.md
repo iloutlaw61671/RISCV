@@ -11,3 +11,7 @@ Each instruction should have a desciption and short comments describing why a ce
 General:
 
 Focus on debuggability and writing clear code, Never push/commit anything to the repo without asking me. If something is unclear or needs clarification say 'I don't know' or ask me 
+
+Explain things in a easy-to-understand and clear way. 
+
+The user's understanding and project deliverability is the priority.

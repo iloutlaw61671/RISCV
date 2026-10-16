@@ -145,8 +145,7 @@ module execute_stage (
                     rd_data =
                         program_counter_in + 32'd4;
 
-                    forwarding_data_valid =
-                        1'b1;
+                    
 
                     execute_jump_address =
                         program_counter_in +
@@ -167,12 +166,14 @@ module execute_stage (
                             1'b1;
 
                     end
-                    else begin
+                    
 
                         execute_jump =
-                            1'b1;
+                            1'b1;  //fwd even if misaligned
 
-                    end
+                   
+                    forwarding_data_valid =
+                        !fetch_misaligned;
 
                 end
 
@@ -191,14 +192,14 @@ module execute_stage (
                     rd_data =
                         program_counter_in + 32'd4;
 
-                    forwarding_data_valid =
-                        1'b1;
+                    //forwarding_data_valid =
+                        //1'b1; Not valid yet because bit not cleared
 
                     execute_jump_address =
                         (
                             rs1_data_in +
                             instruction_in.immediate
-                        ) & 32'hFFFF_FFFE;
+                        ); //NO clearing the last bin in execute
 
                     next_program_counter =
                         execute_jump_address;
@@ -206,19 +207,16 @@ module execute_stage (
 
                     if (
                         execute_jump_address[1:0] !=
-                        2'b00
+                        2'b00  
                     ) begin
 
                         fetch_misaligned =
                             1'b1;
 
                     end
-                    else begin
 
-                        execute_jump =
-                            1'b1;
-
-                    end
+                   execute_jump=1'b1; //jump even if misaligned
+                    forwarding_data_valid = !fetch_misaligned;
 
                 end
 
@@ -230,8 +228,11 @@ module execute_stage (
                 // =================================================
 
                 op::BEQ: begin
+                 forwarding_data_valid =
+                        1'b1; //SATISFY GOLDEN REFERENCE
+                      rd_data= (rs1_data_in == rs2_data_in);
 
-                    if (rs1_data_in == rs2_data_in) begin
+                    if (rd_data) begin
 
                         execute_jump_address =
                             program_counter_in +
@@ -240,9 +241,7 @@ module execute_stage (
                         next_program_counter =
                             execute_jump_address;
 
-                        //forwarding_data_valid =
-                        //1'b1; //SATISFY GOLDEN REFERENCE
-
+                       
 
                         if (
                             execute_jump_address[1:0] !=
@@ -967,6 +966,11 @@ module execute_stage (
 
         // Invalid pipeline entries must not forward.
 
+      // Invalid pipeline entries must not forward.
+        // Address x0 makes the entry invisible to Decode; otherwise a
+        // bubble looks like a pending write to its rd and Decode can
+        // deadlock waiting for it (see test_cpu.sv).
+
         if (
             status_forwards_in !=
             pipeline_status::VALID
@@ -974,6 +978,9 @@ module execute_stage (
 
             forwarding_out.data_valid =
                 1'b0;
+
+            forwarding_out.address =
+                5'd0;
 
         end
 
@@ -1102,15 +1109,19 @@ end
         // so flush it.
         // -----------------------------------------------------
 
-        else if (
-            status_backwards_in ==
-            pipeline_status::JUMP
-        ) begin
+     else if (status_backwards_in == pipeline_status::JUMP) begin
 
-            status_forwards_out <=
-                pipeline_status::BUBBLE;
+    // SATISFY GOLDEN REFERENCE: outputs are latched as in normal operation,
+    // but the entry is marked BUBBLE, so none of these values are used.
+    source_data_reg_out          <= source_data;
+    rd_data_reg_out              <= rd_data;
+    instruction_reg_out          <= instruction_in;
+    program_counter_reg_out      <= program_counter_in;
+    next_program_counter_reg_out <= next_program_counter;
 
-        end
+    status_forwards_out <= pipeline_status::BUBBLE;
+
+end
 
 
         // -----------------------------------------------------
@@ -1136,15 +1147,15 @@ end
         // NORMAL OPERATION
         // -----------------------------------------------------
 
-        else begin
+else begin
 
-            // Instruction and its PC pass through Execute.
-
-            instruction_reg_out <=
-                instruction_in;
-
-            program_counter_reg_out <=
-                program_counter_in;
+    // SATISFY GOLDEN REFERENCE: all outputs are latched every cycle.
+    // Only the status decides whether later stages use them.
+    instruction_reg_out          <= instruction_in;
+    program_counter_reg_out      <= program_counter_in;
+    source_data_reg_out          <= source_data;
+    rd_data_reg_out              <= rd_data;
+    next_program_counter_reg_out <= next_program_counter;
 
 
             // -------------------------------------------------

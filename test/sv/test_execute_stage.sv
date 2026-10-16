@@ -179,6 +179,27 @@ module test_execute_stage;
 
         #1;
 
+        // DEBUG: dump all DUT and REF outputs side by side
+        $display("[%0t] %s", $time, test_name);
+        $display("  DUT: fwd_status=%0d bwd_status=%0d jump_addr=%h next_pc=%h fwd.valid=%b",
+            dut_status_forwards_out, dut_status_backwards_out,
+            dut_jump_address_backwards_out, dut_next_program_counter_reg_out,
+            dut_forwarding_out.data_valid);
+        $display("  REF: fwd_status=%0d bwd_status=%0d jump_addr=%h next_pc=%h fwd.valid=%b",
+            ref_status_forwards_out, ref_status_backwards_out,
+            ref_jump_address_backwards_out, ref_next_program_counter_reg_out,
+            ref_forwarding_out.data_valid);
+        $display("  DUT: src=%h rd=%h pc=%h op=%0d rd_addr=%0d imm=%h fwd.data=%h fwd.addr=%0d",
+            dut_source_data_reg_out, dut_rd_data_reg_out, dut_program_counter_reg_out,
+            dut_instruction_reg_out.op, dut_instruction_reg_out.rd_address,
+            dut_instruction_reg_out.immediate, dut_forwarding_out.data,
+            dut_forwarding_out.address);
+        $display("  REF: src=%h rd=%h pc=%h op=%0d rd_addr=%0d imm=%h fwd.data=%h fwd.addr=%0d",
+            ref_source_data_reg_out, ref_rd_data_reg_out, ref_program_counter_reg_out,
+            ref_instruction_reg_out.op, ref_instruction_reg_out.rd_address,
+            ref_instruction_reg_out.immediate, ref_forwarding_out.data,
+            ref_forwarding_out.address);
+
         assert (
             dut_source_data_reg_out === ref_source_data_reg_out
         )
