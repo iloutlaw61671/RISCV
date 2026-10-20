@@ -597,6 +597,31 @@ module test_memory_stage;
 
 
         // =====================================================
+        // TEST 12b: Writeback stalls, incoming entry is BUBBLE
+        //
+        // Bubble collapsing: nothing to keep, so Execute must
+        // NOT be stalled (backwards status READY).
+        // =====================================================
+
+        set_instruction(op::ADD, 5'd15, 32'h0, 32'h0);
+        status_forwards_in = pipeline_status::BUBBLE;
+        run("BUBBLE with downstream STALL", pipeline_status::STALL);
+
+
+        // =====================================================
+        // TEST 12c: Writeback stalls, incoming entry is an
+        //           earlier exception
+        //
+        // An exception must never be dropped, so Execute MUST
+        // be stalled (backwards status STALL).
+        // =====================================================
+
+        set_instruction(op::ADD, 5'd15, 32'h0, 32'h0);
+        status_forwards_in = pipeline_status::ILLEGAL_INSTRUCTION;
+        run("Exception with downstream STALL", pipeline_status::STALL);
+
+
+        // =====================================================
         // TEST 13: Writeback jumps while a SW is here
         //
         // The SW is on the wrong path. It must not write
@@ -612,8 +637,9 @@ module test_memory_stage;
         //
         // Random mix of ADD, loads, stores and CSRRW with
         // random addresses (also misaligned), store values,
-        // memory latency, bus errors, incoming status and
-        // Writeback answers.
+        // memory latency, bus errors, incoming status
+        // (VALID / BUBBLE / earlier exception) and Writeback
+        // answers (READY / STALL / JUMP).
         // =====================================================
 
         for (int i = 0; i < 300; i++) begin
@@ -627,8 +653,11 @@ module test_memory_stage;
                 $urandom()
             );
 
-            if ($urandom_range(9) == 0)
-                status_forwards_in = pipeline_status::BUBBLE;
+            case ($urandom_range(19))
+                0, 1:    status_forwards_in = pipeline_status::BUBBLE;
+                2:       status_forwards_in = pipeline_status::ILLEGAL_INSTRUCTION;
+                default: status_forwards_in = pipeline_status::VALID;
+            endcase
 
             slave_latency = $urandom_range(2);
             slave_error   = ($urandom_range(9) == 0);

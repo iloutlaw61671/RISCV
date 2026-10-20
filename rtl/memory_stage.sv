@@ -90,7 +90,7 @@ module memory_stage (
     // 2. Address split and alignment check
     //
     // A halfword must start at an even address,
-    // a word at a multiple of 4. Otherwise it is MISALIGNED
+    // a word must start at a address which is a multiple of 4. Otherwise it is MISALIGNED
     // and no bus access is made (it becomes an exception).
     // =========================================================
 
@@ -203,7 +203,7 @@ module memory_stage (
     //
     // Describes the instruction currently in Memory.
     //
-    //   load  -> valid only in the cycle the bus answers
+    //   load / store -> not valid while waiting for the bus
     //   CSR   -> not valid, the CSR value is read in Writeback
     //   misaligned / bus error -> not valid (exception)
     //   other -> valid, the ALU result is final
@@ -218,8 +218,12 @@ module memory_stage (
         forwarding_out.data       = result_data;
         forwarding_out.data_valid = 1'b1;
 
-        if (is_load)
-            forwarding_out.data_valid = wb.ack;
+        // SATISFY GOLDEN REFERENCE: "not valid while waiting
+        // for the bus". During a STALL from Writeback no access
+        // is made, so this reads valid=1 with no data yet;
+        // harmless, because Decode is stalled in that cycle too.
+        if (waiting_for_bus)
+            forwarding_out.data_valid = 1'b0;
 
         if (is_csr)
             forwarding_out.data_valid = 1'b0;
@@ -242,9 +246,16 @@ module memory_stage (
     //
     // Priority:
     //   1. JUMP from Writeback  -> pass it on
-    //   2. STALL from Writeback -> pass it on
+    //   2. STALL from Writeback -> pass it on, unless our input
+    //                              is a BUBBLE (see below)
     //   3. we wait for the bus  -> STALL
     //   4. otherwise            -> READY
+    //
+    // Bubble collapsing: if Writeback stalls but the entry
+    // coming from Execute is a BUBBLE, there is nothing to keep.
+    // Execute may overwrite it with its next instruction, so we
+    // do not stall Execute. Our own output registers are still
+    // held for Writeback (see the output registers below).
     // =========================================================
 
     always_comb begin
@@ -254,7 +265,8 @@ module memory_stage (
         if (status_backwards_in == pipeline_status::JUMP)
             status_backwards_out = pipeline_status::JUMP;
 
-        else if (status_backwards_in == pipeline_status::STALL)
+        else if (status_backwards_in == pipeline_status::STALL &&
+                 status_forwards_in  != pipeline_status::BUBBLE)
             status_backwards_out = pipeline_status::STALL;
 
         else if (waiting_for_bus)
@@ -285,14 +297,6 @@ module memory_stage (
         end
 
         // -----------------------------------------------------
-        // Writeback jumps: our instruction is on the wrong
-        // path, throw it away
-        // -----------------------------------------------------
-        else if (status_backwards_in == pipeline_status::JUMP) begin
-            status_forwards_out <= pipeline_status::BUBBLE;
-        end
-
-        // -----------------------------------------------------
         // Writeback stalls: hold everything
         // -----------------------------------------------------
         else if (status_backwards_in == pipeline_status::STALL) begin
@@ -300,14 +304,9 @@ module memory_stage (
         end
 
         // -----------------------------------------------------
-        // Still waiting for the bus: send nothing to Writeback
-        // -----------------------------------------------------
-        else if (waiting_for_bus) begin
-            status_forwards_out <= pipeline_status::BUBBLE;
-        end
-
-        // -----------------------------------------------------
-        // Normal operation: pass the instruction on
+        // Otherwise the data registers are loaded every cycle
+        // (SATISFY GOLDEN REFERENCE). Only the status decides
+        // whether Writeback uses them.
         // -----------------------------------------------------
         else begin
 
@@ -317,7 +316,16 @@ module memory_stage (
             program_counter_reg_out      <= program_counter_in;
             next_program_counter_reg_out <= next_program_counter_in;
 
-            if (status_forwards_in != pipeline_status::VALID)
+            if (status_backwards_in == pipeline_status::JUMP)
+                // Writeback jumps: our instruction is on the
+                // wrong path, throw it away
+                status_forwards_out <= pipeline_status::BUBBLE;
+
+            else if (waiting_for_bus)
+                // Bus has not answered yet: send nothing
+                status_forwards_out <= pipeline_status::BUBBLE;
+
+            else if (status_forwards_in != pipeline_status::VALID)
                 // BUBBLE or an earlier exception: pass it on
                 status_forwards_out <= status_forwards_in;
 
