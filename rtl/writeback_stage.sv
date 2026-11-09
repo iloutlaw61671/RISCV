@@ -77,7 +77,7 @@ module writeback_stage (
     // 1. The CSR registers
     //
     // Only the bits that really exist are stored. All other
-    // bits always read as 0 (see section 4, CSR read).
+    // bits always read as 0 (see section 3, CSR read).
     // =========================================================
 
     // MSTATUS (0x300) - the core operating state.
@@ -115,7 +115,7 @@ module writeback_stage (
 
     // MCAUSE (0x342) - why the last trap happened.
     //   Bit 31 = 1 for an interrupt, 0 for an exception.
-    //   Lower bits = the cause number (see section 6).
+    //   Lower bits = the cause number (see section 5).
     logic [31:0] mcause;
 
     // MSCRATCH (0x340) - free register for the trap handler,
@@ -154,7 +154,7 @@ module writeback_stage (
 
         is_valid     = (status_forwards_in == pipeline_status::VALID);
         completes    = (status_forwards_in != pipeline_status::BUBBLE);
-        is_exception = completes && !is_valid;
+        is_exception = completes && !is_valid;    //Anything other than bubble but not valid, eg:FETCH_MISALIGNED etc
 
         is_csr     = (instruction_in.op inside {op::CSRRW,  op::CSRRS,  op::CSRRC,
                                                 op::CSRRWI, op::CSRRSI, op::CSRRCI});
@@ -196,59 +196,19 @@ module writeback_stage (
 
 
     // =========================================================
-    // 4. CSR write
+    // 4. Update the CSRs
     //
-    // What the three kinds of CSR instructions do:
+    // Every CSR has a "_next" signal = the value it will have
+    // in the next clock cycle. This block fills them in:
     //
-    //   CSRRW(I)  write:  csr = source
-    //   CSRRS(I)  set:    csr = csr |  source   (set bits)
-    //   CSRRC(I)  clear:  csr = csr & ~source   (clear bits)
-    //
-    // Example: CSRRS x0, mstatus, x5  with x5 = 8 (bit 3)
-    //   -> sets mstatus.MIE, i.e. turns interrupts on.
-    //
-    // Special rule (RISC-V spec): CSRRS/CSRRC with source x0
-    // (or immediate 0) only READ the CSR, they do not write it.
-    // This is how "csrr rd, csr" (just read) is encoded.
+    //   1. Every CSR keeps its current value.
+    //   2. If the instruction is a CSR instruction, work out
+    //      the new value. If it is MRET, turn interrupts back on.
+    //   3. Put the new value into the CSR the instruction names.
     // =========================================================
 
-    logic [31:0] csr_write_value;
-    logic        csr_write;
-
-    always_comb begin
-
-        case (instruction_in.op)
-            op::CSRRS, op::CSRRSI: csr_write_value = csr_read_value |  source_data_in;
-            op::CSRRC, op::CSRRCI: csr_write_value = csr_read_value & ~source_data_in;
-            default:               csr_write_value = source_data_in;   // CSRRW, CSRRWI
-        endcase
-
-        case (instruction_in.op)
-            op::CSRRW, op::CSRRWI:  csr_write = 1'b1;
-            op::CSRRS, op::CSRRC:   csr_write = (instruction_in.rs1_address != 5'd0);
-            op::CSRRSI, op::CSRRCI: csr_write = (instruction_in.immediate != 32'd0);
-            default:                csr_write = 1'b0;
-        endcase
-
-        // Only a VALID instruction may change a CSR
-        if (!is_valid)
-            csr_write = 1'b0;
-
-    end
-
-
-    // =========================================================
-    // 5. Next CSR values
-    //
-    // All "next" values are calculated here, step by step.
-    // The registers take them at the clock edge (section 8).
-    //
-    //   Step A: start with the old value (counters: +1)
-    //   Step B: apply a CSR instruction
-    //   Step C: apply MRET
-    //   Step D: apply a trap (in section 6, it needs the
-    //           values from step B and C first)
-    // =========================================================
+    logic [31:0] csr_write_value;   // the new value for the CSR
+    logic        csr_write;         // 1 = write it, 0 = only read
 
     logic        mstatus_mie_next;
     logic        mstatus_mpie_next;
@@ -264,7 +224,7 @@ module writeback_stage (
     always_comb begin
 
         // -----------------------------------------------------
-        // Step A: keep the old values
+        // 1. Every CSR keeps its current value
         // -----------------------------------------------------
         mstatus_mie_next  = mstatus_mie;
         mstatus_mpie_next = mstatus_mpie;
@@ -275,15 +235,88 @@ module writeback_stage (
         mcause_next       = mcause;
         mscratch_next     = mscratch;
 
-        // The counters count by themselves
+        // Counters: mcycle counts every clock,
+        // minstret counts every finished instruction
         mcycle_next   = mcycle + 64'd1;
         minstret_next = is_valid ? (minstret + 64'd1) : minstret;
 
+        // Nothing is written unless an instruction below says so
+        csr_write       = 1'b0;
+        csr_write_value = 32'b0;
+
         // -----------------------------------------------------
-        // Step B: CSR instruction writes a CSR
+        // 2. What does this instruction want?
         //
-        // Only the bits that exist are taken from the value.
-        // A written counter does not count in this cycle.
+        // Only for a VALID instruction (not a bubble, not an
+        // exception).
+        //
+        // source_data_in = rs1 value (or the immediate for the
+        //                  "I" versions)
+        // csr_read_value = what the CSR holds right now
+        // -----------------------------------------------------
+        if (is_valid) begin
+            case (instruction_in.op)
+
+                // CSRRW: CSR = rs1
+                op::CSRRW: begin
+                    csr_write_value = source_data_in;
+                    csr_write       = 1'b1;
+                end
+
+                // CSRRWI: CSR = immediate
+                op::CSRRWI: begin
+                    csr_write_value = source_data_in;
+                    csr_write       = 1'b1;
+                end
+
+                // CSRRS: switch ON the bits that are 1 in rs1.
+                // If rs1 is x0, nothing is switched on: only read.
+                op::CSRRS: begin
+                    csr_write_value = csr_read_value | source_data_in;
+                    csr_write       = (instruction_in.rs1_address != 5'd0);
+                end
+
+                // CSRRSI: switch ON the bits that are 1 in the immediate.
+                // If the immediate is 0: only read.
+                op::CSRRSI: begin
+                    csr_write_value = csr_read_value | source_data_in;
+                    csr_write       = (instruction_in.immediate != 32'd0);
+                end
+
+                // CSRRC: switch OFF the bits that are 1 in rs1.
+                // If rs1 is x0: only read.
+                op::CSRRC: begin
+                    csr_write_value = csr_read_value & ~source_data_in;
+                    csr_write       = (instruction_in.rs1_address != 5'd0);
+                end
+
+                // CSRRCI: switch OFF the bits that are 1 in the immediate.
+                // If the immediate is 0: only read.
+                op::CSRRCI: begin
+                    csr_write_value = csr_read_value & ~source_data_in;
+                    csr_write       = (instruction_in.immediate != 32'd0);
+                end
+
+                // MRET: the trap handler is done.
+                // When the trap started, interrupts were switched off
+                // and their old on/off state was saved in MPIE.
+                // Now: put the saved state back into MIE.
+                // MPIE is set to 1 (the RISC-V spec says so).
+                op::MRET: begin
+                    mstatus_mie_next  = mstatus_mpie;
+                    mstatus_mpie_next = 1'b1;
+                end
+
+                // Any other instruction: CSRs stay the same
+                default: ;
+
+            endcase
+        end
+
+        // -----------------------------------------------------
+        // 3. Put the new value into the CSR the instruction names
+        //
+        // Some CSRs only have a few real bits; only those are kept.
         // -----------------------------------------------------
         if (csr_write) begin
             case (instruction_in.csr)
@@ -303,28 +336,16 @@ module writeback_stage (
                 csr::MCYCLEH:   mcycle_next   = {csr_write_value, mcycle[31:0]};
                 csr::MINSTRET:  minstret_next = {minstret[63:32], csr_write_value};
                 csr::MINSTRETH: minstret_next = {csr_write_value, minstret[31:0]};
-                // MIP and all other CSRs are read-only: ignore
+                // MIP and all other CSRs can't be written
                 default: ;
             endcase
         end
 
-        // -----------------------------------------------------
-        // Step C: MRET = return from the trap handler
-        //
-        // Restore the interrupt switch from its backup copy.
-        // (The jump to MEPC happens in section 7.)
-        // -----------------------------------------------------
-        if (is_valid && is_mret) begin
-            mstatus_mie_next  = mstatus_mpie;
-            mstatus_mpie_next = 1'b1;
-        end
-
-        // Step D (trap) follows in section 6
     end
 
 
     // =========================================================
-    // 6. Trap decision
+    // 5. Trap decision
     //
     // Exception: always traps, as soon as it arrives here.
     //
@@ -334,7 +355,7 @@ module writeback_stage (
     //
     // The guide says: if the current instruction changes one
     // of these flags, use the NEW value. That is why the
-    // *_next values from section 5 are used here.
+    // *_next values from section 4 are used here.
     // (Example: MRET turns MIE back on, and a pending
     // interrupt traps right away in the same cycle.)
     //
@@ -366,8 +387,8 @@ module writeback_stage (
         // -----------------------------------------------------
         // Is an interrupt allowed to trap now?
         // -----------------------------------------------------
-        external_interrupt_trap = completes && mstatus_mie_next && mie_meie_next && mip_meip;
-        timer_interrupt_trap    = completes && mstatus_mie_next && mie_mtie_next && mip_mtip;
+        external_interrupt_trap = completes && mstatus_mie_next && mie_meie_next && mip_meip; //if pending and int_enabled and ext_int_enabled
+        timer_interrupt_trap    = completes && mstatus_mie_next && mie_mtie_next && mip_mtip;  //if pending and int_enabled and timer_int_enable
 
         trap = is_exception || external_interrupt_trap || timer_interrupt_trap;
 
@@ -417,7 +438,7 @@ module writeback_stage (
 
 
     // =========================================================
-    // 7. Jumps and backwards pipeline control
+    // 6. Jumps and backwards pipeline control
     //
     // Priority:
     //   1. trap     -> jump to MTVEC (the trap handler)
@@ -452,7 +473,7 @@ module writeback_stage (
 
 
     // =========================================================
-    // 8. Forwarding (= writing rd)
+    // 7. Forwarding (= writing rd)
     //
     // Decode writes this into the register file, and also
     // uses it for forwarding.
@@ -479,13 +500,13 @@ module writeback_stage (
 
 
     // =========================================================
-    // 9. CSR registers (clocked)
+    // 8. CSR registers (clocked)
     //
-    // Take the next values from section 5. A trap (step D)
-    // overrides some of them, all at the same clock edge:
-    //   - MEPC   = where to continue later
+    // At the clock edge every CSR takes its _next value.
+    // But if a trap happens, these four are set instead:
+    //   - MEPC   = where to continue after the handler
     //   - MCAUSE = why the trap happened
-    //   - MPIE   = backup of MIE
+    //   - MPIE   = saves whether interrupts were on
     //   - MIE    = 0 (no interrupts inside the handler)
     // =========================================================
 
@@ -510,7 +531,7 @@ module writeback_stage (
 
         else begin
 
-            // Normal update (steps A, B, C)
+            // Always: take the _next value
             mie_mtie     <= mie_mtie_next;
             mie_meie     <= mie_meie_next;
             mtvec        <= mtvec_next;
@@ -518,7 +539,7 @@ module writeback_stage (
             mcycle       <= mcycle_next;
             minstret     <= minstret_next;
 
-            // Step D: a trap overrides these four
+            // Trap: save where/why, switch interrupts off
             if (trap) begin
                 mepc         <= {trap_return_address[31:2], 2'b00};
                 mcause       <= trap_cause;
