@@ -1,0 +1,73 @@
+QUIRKS OF THE GOLDEN REFERENCE (ref_writeback_stage)
+=====================================================
+
+Found on 2026-11-10 while writing test/sv/test_writeback_stage.sv.
+Each one was checked directly against the reference with a
+small probe testbench. rtl/writeback_stage.sv copies all of
+them, so the comparison test passes. Places in the code are
+marked "SATISFY GOLDEN REFERENCE".
+
+
+1. CSRRWI with immediate 0 loses the old CSR value   (LOOKS LIKE A BUG)
+-----------------------------------------------------------------------
+Instruction:  csrrwi x12, mscratch, 0
+
+RISC-V spec:  x12      = old value of mscratch
+              mscratch = 0
+
+Reference:    x12      = rd_data_in  (Execute sends 0 for CSR
+                                      instructions, so x12 = 0)
+              mscratch = 0           (correct)
+
+The reference seems to check the IMMEDIATE where it should
+check rd. Only affects csrrwi with immediate 0 and rd != x0.
+
+Ways to get the old value that work on the reference too:
+    csrrw  x12, mscratch, x0      (register version)
+  or
+    csrr   x12, mscratch          (read first)
+    csrwi  mscratch, 0            (then write)
+
+-> Ask the instructor whether to copy this or follow the spec.
+
+
+2. CSRRW with rd = x0 sends rd_data_in instead of the CSR value
+-----------------------------------------------------------------------
+Instruction:  csrrw x0, mscratch, x5
+
+The CSR is not read (this is the RISC-V rule for rd = x0), so
+the data sent to the register file is rd_data_in.
+Harmless: nothing is ever written to x0.
+
+
+3. FENCE and FENCE.I are sent out as "not valid"
+-----------------------------------------------------------------------
+forwarding_out.data_valid = 0 for FENCE and FENCE.I.
+Every other instruction (MRET, ECALL, stores, branches, ...)
+is sent as valid = 1, even with rd = x0.
+Harmless: their rd is x0 anyway.
+
+
+4. MIP shows the interrupt pins one clock cycle later
+-----------------------------------------------------------------------
+MIP copies timer_interrupt_in / external_interrupt_in at every
+clock edge. So:
+  - reading MIP in the same cycle the pin goes high gives 0
+  - an interrupt traps one cycle after the pin goes high
+The guide does not say this. Not wrong, just a timing detail.
+
+
+5. MCYCLE keeps counting during reset
+-----------------------------------------------------------------------
+Reset does not clear MCYCLE; it keeps counting +1 every clock,
+reset included. The guide only says "the counter increments by
+one every clock cycle" and does not mention a reset value.
+
+
+6. Writing the upper half of a counter does not stop the lower half
+-----------------------------------------------------------------------
+Instruction:  csrrw x0, mcycleh, x5    (same for minstreth)
+
+Upper half = new value, lower half still counts +1 in that
+cycle. Fits the guide: "If not currently written, the counter
+increments" - the lower half is not being written.

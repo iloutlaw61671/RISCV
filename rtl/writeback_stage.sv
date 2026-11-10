@@ -95,15 +95,19 @@ module writeback_stage (
     logic mie_mtie;
     logic mie_meie;
 
-    // MIP (0x344) - which interrupts are pending right now.
-    //   It is not stored: it just shows the input pins.
+    // MIP (0x344) - which interrupts are pending.
+    //   It copies the input pins at every clock edge, so it
+    //   shows them one cycle later (same as the golden
+    //   reference). Software can't write it.
     //   mip_mtip (bit 7)  = timer interrupt pending
     //   mip_meip (bit 11) = external interrupt pending
     logic mip_mtip;
     logic mip_meip;
 
-    assign mip_mtip = timer_interrupt_in;
-    assign mip_meip = external_interrupt_in;
+    always_ff @(posedge clk) begin
+        mip_mtip <= timer_interrupt_in;
+        mip_meip <= external_interrupt_in;
+    end
 
     // MTVEC (0x305) - address of the trap handler.
     //   Lowest two bits are always 0 (aligned address).
@@ -317,6 +321,8 @@ module writeback_stage (
         // 3. Put the new value into the CSR the instruction names
         //
         // Some CSRs only have a few real bits; only those are kept.
+        // A counter half that is written does not count this cycle;
+        // the other half keeps counting.
         // -----------------------------------------------------
         if (csr_write) begin
             case (instruction_in.csr)
@@ -333,9 +339,9 @@ module writeback_stage (
                 csr::MCAUSE:    mcause_next   = csr_write_value;
                 csr::MSCRATCH:  mscratch_next = csr_write_value;
                 csr::MCYCLE:    mcycle_next   = {mcycle[63:32], csr_write_value};
-                csr::MCYCLEH:   mcycle_next   = {csr_write_value, mcycle[31:0]};
+                csr::MCYCLEH:   mcycle_next   = {csr_write_value, mcycle_next[31:0]};     // low half keeps counting
                 csr::MINSTRET:  minstret_next = {minstret[63:32], csr_write_value};
-                csr::MINSTRETH: minstret_next = {csr_write_value, minstret[31:0]};
+                csr::MINSTRETH: minstret_next = {csr_write_value, minstret_next[31:0]};   // low half keeps counting
                 // MIP and all other CSRs can't be written
                 default: ;
             endcase
@@ -491,6 +497,24 @@ module writeback_stage (
         forwarding_out.data       = is_csr ? csr_read_value : rd_data_in;
         forwarding_out.data_valid = 1'b1;
 
+        // SATISFY GOLDEN REFERENCE: in two cases the reference sends
+        // rd_data_in instead of the CSR value:
+        //   - CSRRW  with rd = x0 (RISC-V: "don't read the CSR").
+        //     Harmless, x0 is never written.
+        //   - CSRRWI with immediate 0 (any rd). Looks like a quirk of
+        //     the reference, but we match it.
+        if (instruction_in.op == op::CSRRW && instruction_in.rd_address == 5'd0)
+            forwarding_out.data = rd_data_in;
+
+        if (instruction_in.op == op::CSRRWI && instruction_in.immediate == 32'd0)
+            forwarding_out.data = rd_data_in;
+
+        // SATISFY GOLDEN REFERENCE: FENCE and FENCE.I are marked
+        // "not valid" (they have no result). Harmless: their rd
+        // is x0 anyway. All other instructions are valid.
+        if (instruction_in.op inside {op::FENCE, op::FENCE_I})
+            forwarding_out.data_valid = 1'b0;
+
         if (!is_valid) begin
             forwarding_out.address    = 5'd0;
             forwarding_out.data_valid = 1'b0;
@@ -515,6 +539,10 @@ module writeback_stage (
         // -----------------------------------------------------
         // Reset: interrupts off, MCAUSE cleared (guide).
         // The others are cleared too, to start in a known state.
+        //
+        // Except mcycle: the guide says it counts EVERY clock
+        // cycle, so it keeps counting during reset too
+        // (same as the golden reference).
         // -----------------------------------------------------
         if (rst) begin
             mstatus_mie  <= 1'b0;
@@ -525,7 +553,7 @@ module writeback_stage (
             mepc         <= 32'b0;
             mcause       <= 32'b0;
             mscratch     <= 32'b0;
-            mcycle       <= 64'b0;
+            mcycle       <= mcycle + 64'd1;
             minstret     <= 64'b0;
         end
 
