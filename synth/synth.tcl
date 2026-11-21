@@ -59,10 +59,10 @@ foreach source $SOURCES {
 read_xdc $ROOT/synth/basys3.xdc
 
 # Read memory file
-#read_mem $ROOT/build/test/c/bootloader/init.mem
+read_mem $ROOT/build/test/c/bootloader/init.mem
 
 # Read Test file V 
-read_mem $ROOT/build/test/c/basys3_demo/init.mem
+#read_mem $ROOT/build/test/c/basys3_demo/init.mem
 #V 
 
 # Synthesize and Optimize
