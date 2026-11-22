@@ -341,6 +341,10 @@ module test_debugger;
         type_text("h");
         expect_reply("HALT", pc);
 
+        type_text("d4000c\r");
+        expect_reply("DEL ", value);
+        check(value == 32'h0004_000C, "breakpoint 0x4000C deleted");
+
 
         // =====================================================
         // TEST 6: breakpoint on the jal (0x40008)
@@ -384,11 +388,11 @@ module test_debugger;
         // =====================================================
         // TEST 8: delete the breakpoint
         //
-        // After "d" and "c" the CPU runs without stopping.
+        // After "d40008" and "c" the CPU runs without stopping.
         // =====================================================
 
         $display("\nTEST 8: delete breakpoint");
-        type_text("d");
+        type_text("d40008\r");
         expect_reply("DEL ", value);
         check(value == 32'h0004_0008, "breakpoint 0x40008 deleted");
 
@@ -401,13 +405,89 @@ module test_debugger;
 
 
         // =====================================================
-        // TEST 9: debug mode off
+        // TEST 9: two breakpoints, on both loop instructions
+        //
+        // Breakpoints on 0x40004 (addi) and 0x40008 (jal).
+        // Every "c" runs exactly one instruction and stops at
+        // the other breakpoint:
+        //   standing on 0x40004: addi runs, x1 + 1, stop at 0x40008
+        //   standing on 0x40008: jal runs, x1 same, stop at 0x40004
+        // =====================================================
+
+        $display("\nTEST 9: two breakpoints");
+        type_text("b40004\r");
+        expect_reply("SET ", value);
+        type_text("b40008\r");
+        expect_reply("SET ", value);
+
+        for (int k = 0; k < 4; k++) begin
+            x1_before = x1();
+            type_text("c");
+            expect_reply("RUN ", value);
+            expect_reply("BRK ", new_pc);
+
+            if (pc == 32'h0004_0004) begin
+                check(new_pc == 32'h0004_0008, "addi ran, stopped at 0x40008");
+                check(x1() == x1_before + 1,   "x1 went up by 1");
+            end
+            else begin
+                check(new_pc == 32'h0004_0004, "jal ran, stopped at 0x40004");
+                check(x1() == x1_before,       "x1 unchanged");
+            end
+
+            pc = new_pc;
+        end
+
+
+        // =====================================================
+        // TEST 10: all 4 slots, FULL, NONE, delete all
+        //
+        // 2 slots are used (0x40004, 0x40008).
+        //   b40004 again   -> SET, but uses no new slot
+        //   b50000, b50004 -> SET (now all 4 used)
+        //   b50008         -> FULL
+        //   d50008         -> NONE (it was never added)
+        //   d alone        -> CLR, then the CPU runs freely
+        // =====================================================
+
+        $display("\nTEST 10: full, none, delete all");
+        type_text("b40004\r");
+        expect_reply("SET ", value);
+        type_text("b50000\r");
+        expect_reply("SET ", value);
+        type_text("b50004\r");
+        expect_reply("SET ", value);
+        check(value == 32'h0005_0004, "4th breakpoint set");
+
+        type_text("b50008\r");
+        expect_reply("FULL", value);
+        check(value == 32'h0005_0008, "5th breakpoint refused");
+
+        type_text("d50008\r");
+        expect_reply("NONE", value);
+        check(value == 32'h0005_0008, "no breakpoint at 0x50008 to delete");
+
+        type_text("d\r");
+        expect_reply("CLR ", value);
+
+        x1_before = x1();
+        type_text("c");
+        expect_reply("RUN ", value);
+        expect_no_reply(3000);
+        check(x1() > x1_before, "no breakpoints left: loop runs");
+
+        type_text("h");
+        expect_reply("HALT", pc);
+
+
+        // =====================================================
+        // TEST 11: debug mode off
         //
         // SW15 off: the debugger lets go, the CPU runs on its
         // own (even though it was halted).
         // =====================================================
 
-        $display("\nTEST 9: debug mode off");
+        $display("\nTEST 11: debug mode off");
         x1_before = x1();
         switches_async[15] = 1'b0;
         repeat (500) @(posedge clk);

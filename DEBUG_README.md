@@ -1,7 +1,7 @@
 # Debugger
 
 With the debugger you can halt the CPU, step one instruction at a
-time, and stop at a breakpoint. You control it over the UART from
+time, and stop at up to 4 breakpoints. You control it over the UART from
 a serial terminal on your PC.
 
 
@@ -19,27 +19,29 @@ In debug mode:
 - **LED15** is on while the CPU is halted.
 
 Switch SW15 off to leave debug mode. The CPU runs normally again and
-the breakpoint is deleted.
+all breakpoints are deleted.
 
 
 ## Commands
 
-Type one letter. You don't need to press Enter, except after `b`.
+Type one letter. You don't need to press Enter, except after `b` and `d`.
 
 | Command      | What it does                                         |
 |--------------|------------------------------------------------------|
 | `h`          | **Halt**: stop the CPU                               |
 | `s`          | **Step**: run one instruction, then stop again       |
 | `c`          | **Continue**: run normally again                     |
-| `b400b0` + Enter | **Breakpoint**: stop when the CPU reaches address `0x400b0` |
-| `d`          | **Delete** the breakpoint                            |
+| `b400b0` + Enter | **Breakpoint**: stop when the CPU reaches address `0x400b0` (up to 4) |
+| `d400b0` + Enter | **Delete** the breakpoint at `0x400b0`           |
+| `d` + Enter  | **Delete all** breakpoints                           |
 | `p`          | **Print** the PC                                     |
 
 Notes:
 - `s` and `c` only work while the CPU is halted.
-- There is only one breakpoint. Setting a new one replaces the old one.
-- The breakpoint address is in hex, 1 to 8 digits, without `0x`.
-  A typing mistake (any other character) cancels it. Just type `b`
+- Up to 4 breakpoints. A 5th one is refused with `FULL`: delete
+  one first.
+- Addresses are in hex, 1 to 8 digits, without `0x`. A typing
+  mistake (any other character) cancels the command. Just type it
   again.
 - `b`, `d` and `p` work at any time, halted or running.
 
@@ -55,15 +57,18 @@ Every answer is one line: a word and a hex number.
 | `BRK  00040108` | Breakpoint reached. `0x40108` has **not** run yet.   |
 | `RUN  000400B4` | Running again, starting at `0x400B4`.                |
 | `SET  00040108` | Breakpoint set at `0x40108`.                         |
+| `FULL 00040108` | Not set: all 4 breakpoints are in use.               |
 | `DEL  00040108` | Breakpoint at `0x40108` deleted.                     |
+| `NONE 00040108` | Not deleted: there is no breakpoint at `0x40108`.    |
+| `CLR  00000000` | All breakpoints deleted.                             |
 | `PC   000400B4` | The PC of the next instruction.                      |
 
 The PC in an answer is always the **next** instruction, the one
 that has not run yet. It's the same as in GDB: when it stops, it
 shows the line that is about to run.
 
-`SET` and `DEL` are different: their number is the breakpoint
-address, not the PC.
+`SET`, `FULL`, `DEL` and `NONE` are different: their number is the
+breakpoint address you typed, not the PC.
 
 
 ## Example session
@@ -82,7 +87,7 @@ RUN  0004008C
 BRK  000400C0       CPU stopped at the breakpoint
 s                   you: step over the breakpoint instruction
 STEP 000400C4
-d                   you: delete the breakpoint
+d400c0 + Enter      you: delete the breakpoint
 DEL  000400C0
 c                   you: continue
 RUN  000400C4
@@ -118,7 +123,8 @@ like a door:
 - door closed: no new instructions, so the CPU waits
 
 Halt closes the door. Step opens it for one clock cycle. A
-breakpoint closes it when the CPU wants to fetch that address.
+breakpoint closes it when the CPU wants to fetch one of the
+breakpoint addresses.
 Before answering, the debugger waits until the instructions still
 inside the CPU have finished. That way the PC in the answer is
 correct.
@@ -134,10 +140,10 @@ Files:
 
 ## Limits
 
-- One breakpoint only.
+- 4 breakpoints at most.
 - No viewing of registers or memory.
 - While halted, interrupts still become pending, and the CPU takes
   them after you continue.
 - In debug mode the program cannot use the UART.
-- The reset button (center) also resets the debugger and deletes the
-  breakpoint.
+- The reset button (center) also resets the debugger and deletes all
+  breakpoints.

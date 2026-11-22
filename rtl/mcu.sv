@@ -151,8 +151,9 @@ module mcu #(
     logic        cmd_continue;
     logic        cmd_set_break;
     logic        cmd_clear_break;
+    logic        cmd_clear_all;
     logic        cmd_print_pc;
-    logic [31:0] break_address;
+    logic [31:0] typed_address;
     logic        reply;
     logic [31:0] reply_word;
     logic [31:0] reply_value;
@@ -170,8 +171,9 @@ module mcu #(
         .cmd_continue(cmd_continue),
         .cmd_set_break(cmd_set_break),
         .cmd_clear_break(cmd_clear_break),
+        .cmd_clear_all(cmd_clear_all),
         .cmd_print_pc(cmd_print_pc),
-        .break_address_out(break_address),
+        .address_out(typed_address),
         .reply_in(reply),
         .reply_word_in(reply_word),
         .reply_value_in(reply_value)
@@ -189,8 +191,9 @@ module mcu #(
         .cmd_continue(cmd_continue),
         .cmd_set_break(cmd_set_break),
         .cmd_clear_break(cmd_clear_break),
+        .cmd_clear_all(cmd_clear_all),
         .cmd_print_pc(cmd_print_pc),
-        .break_address_in(break_address),
+        .address_in(typed_address),
         .reply_out(reply),
         .reply_word_out(reply_word),
         .reply_value_out(reply_value),

@@ -2,7 +2,7 @@
 // DEBUG UNIT
 //
 // Lets you halt the CPU, step one instruction at a time and
-// stop at a breakpoint.
+// stop at up to 4 breakpoints.
 //
 // How it works:
 //
@@ -44,10 +44,11 @@ module debug_unit (
     input logic        cmd_halt,
     input logic        cmd_step,
     input logic        cmd_continue,
-    input logic        cmd_set_break,
-    input logic        cmd_clear_break,
+    input logic        cmd_set_break,     // add a breakpoint at address_in
+    input logic        cmd_clear_break,   // delete the breakpoint at address_in
+    input logic        cmd_clear_all,     // delete all breakpoints
     input logic        cmd_print_pc,
-    input logic [31:0] break_address_in,
+    input logic [31:0] address_in,        // address typed after "b" or "d"
 
     // Reply: "send this word and this number" (pulse)
     output logic        reply_out,
@@ -67,6 +68,11 @@ module debug_unit (
 
     logic [31:0] next_pc;
     assign next_pc = {cpu_fetch.adr[29:0], 2'b00};
+
+    // The typed address, rounded down to a whole instruction
+    // (instructions are 4 bytes, so the lowest 2 bits are 0)
+    logic [31:0] typed_address;
+    assign typed_address = {address_in[31:2], 2'b00};
 
 
     // =========================================================
@@ -92,22 +98,68 @@ module debug_unit (
 
     state_t state;
 
-    logic        break_enabled;
-    logic [31:0] break_address;
-    logic        stopped_by_break;   // 1 = STOPPING because of the breakpoint
+    logic stopped_by_break;   // 1 = STOPPING because of a breakpoint
 
     assign halted_out = (state == HALTED);
 
 
     // =========================================================
-    // Breakpoint check
+    // Breakpoints: 4 slots
     //
-    // The CPU wants to fetch the breakpoint address -> stop
-    // BEFORE that instruction gets into the pipeline.
+    // Each slot holds one address. "used" says if the slot
+    // holds a breakpoint or is empty.
     // =========================================================
 
-    logic break_hit;
-    assign break_hit = break_enabled && (next_pc == break_address);
+    localparam int NUM_BREAKS = 4;
+    localparam int SLOT_BITS  = $clog2(NUM_BREAKS);
+
+    logic        break_used    [NUM_BREAKS];   // 1 = slot holds a breakpoint
+    logic [31:0] break_address [NUM_BREAKS];   // its address
+
+
+    // =========================================================
+    // Look through the 4 slots
+    //
+    //   break_hit     the CPU wants to fetch a breakpoint
+    //                 address -> stop BEFORE that instruction
+    //                 gets into the pipeline
+    //
+    //   typed_found   the typed address is already a breakpoint
+    //   typed_slot    ... in this slot (for "d")
+    //
+    //   free_found    there is an empty slot
+    //   free_slot     ... the first one (for "b")
+    // =========================================================
+
+    logic                 break_hit;
+    logic                 typed_found;
+    logic [SLOT_BITS-1:0] typed_slot;
+    logic                 free_found;
+    logic [SLOT_BITS-1:0] free_slot;
+
+    always_comb begin
+        break_hit   = 1'b0;
+        typed_found = 1'b0;
+        typed_slot  = '0;
+        free_found  = 1'b0;
+        free_slot   = '0;
+
+        for (int i = 0; i < NUM_BREAKS; i++) begin
+
+            if (break_used[i] && break_address[i] == next_pc)
+                break_hit = 1'b1;
+
+            if (break_used[i] && break_address[i] == typed_address) begin
+                typed_found = 1'b1;
+                typed_slot  = SLOT_BITS'(i);
+            end
+
+            if (!break_used[i] && !free_found) begin
+                free_found = 1'b1;
+                free_slot  = SLOT_BITS'(i);
+            end
+        end
+    end
 
 
     // =========================================================
@@ -151,8 +203,11 @@ module debug_unit (
     localparam logic [31:0] WORD_STEP = "STEP";
     localparam logic [31:0] WORD_BRK  = "BRK ";
     localparam logic [31:0] WORD_RUN  = "RUN ";
-    localparam logic [31:0] WORD_SET  = "SET ";
-    localparam logic [31:0] WORD_DEL  = "DEL ";
+    localparam logic [31:0] WORD_SET  = "SET ";   // breakpoint added
+    localparam logic [31:0] WORD_FULL = "FULL";   // all 4 slots in use
+    localparam logic [31:0] WORD_DEL  = "DEL ";   // breakpoint deleted
+    localparam logic [31:0] WORD_NONE = "NONE";   // no breakpoint at that address
+    localparam logic [31:0] WORD_CLR  = "CLR ";   // all breakpoints deleted
     localparam logic [31:0] WORD_PC   = "PC  ";
 
     always_ff @(posedge clk) begin
@@ -162,9 +217,11 @@ module debug_unit (
 
         if (rst || !debug_mode) begin
             state            <= RUN;
-            break_enabled    <= 1'b0;
-            break_address    <= 32'b0;
             stopped_by_break <= 1'b0;
+            for (int i = 0; i < NUM_BREAKS; i++) begin
+                break_used[i]    <= 1'b0;
+                break_address[i] <= 32'b0;
+            end
         end
 
         else begin
@@ -172,21 +229,52 @@ module debug_unit (
             // -------------------------------------------------
             // Breakpoint commands work in every state
             // -------------------------------------------------
+
+            // "b": add a breakpoint
             if (cmd_set_break) begin
-                break_enabled   <= 1'b1;
-                break_address   <= {break_address_in[31:2], 2'b00};
                 reply_out       <= 1'b1;
-                reply_word_out  <= WORD_SET;
-                reply_value_out <= {break_address_in[31:2], 2'b00};
+                reply_value_out <= typed_address;
+
+                if (typed_found) begin
+                    // Already a breakpoint: nothing to do
+                    reply_word_out <= WORD_SET;
+                end
+                else if (free_found) begin
+                    // Put it into the first empty slot
+                    break_used[free_slot]    <= 1'b1;
+                    break_address[free_slot] <= typed_address;
+                    reply_word_out           <= WORD_SET;
+                end
+                else begin
+                    // No empty slot left
+                    reply_word_out <= WORD_FULL;
+                end
             end
 
+            // "d" + address: delete that breakpoint
             if (cmd_clear_break) begin
-                break_enabled   <= 1'b0;
                 reply_out       <= 1'b1;
-                reply_word_out  <= WORD_DEL;
-                reply_value_out <= break_address;
+                reply_value_out <= typed_address;
+
+                if (typed_found) begin
+                    break_used[typed_slot] <= 1'b0;
+                    reply_word_out         <= WORD_DEL;
+                end
+                else begin
+                    reply_word_out <= WORD_NONE;
+                end
             end
 
+            // "d" alone: delete all breakpoints
+            if (cmd_clear_all) begin
+                for (int i = 0; i < NUM_BREAKS; i++)
+                    break_used[i] <= 1'b0;
+                reply_out       <= 1'b1;
+                reply_word_out  <= WORD_CLR;
+                reply_value_out <= 32'b0;
+            end
+
+            // "p": print the PC
             if (cmd_print_pc) begin
                 reply_out       <= 1'b1;
                 reply_word_out  <= WORD_PC;
@@ -198,7 +286,7 @@ module debug_unit (
             // -------------------------------------------------
             case (state)
 
-                // CPU runs. Stop on "h" or at the breakpoint.
+                // CPU runs. Stop on "h" or at a breakpoint.
                 RUN: begin
                     if (cmd_halt) begin
                         state            <= STOPPING;
@@ -220,7 +308,7 @@ module debug_unit (
                         // jump or branch) went somewhere else.
                         // The breakpoint was not really reached,
                         // so keep running.
-                        if (stopped_by_break && next_pc != break_address) begin
+                        if (stopped_by_break && !break_hit) begin
                             state <= RUN;
                         end
 

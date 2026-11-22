@@ -10,9 +10,11 @@
 //   h          halt the CPU
 //   s          step: run one instruction
 //   c          continue running
-//   b400b0     set breakpoint at address 0x400b0, finish with
-//              Enter. (hex, 1 to 8 digits)
-//   d          delete the breakpoint
+//   b400b0     add a breakpoint at address 0x400b0, finish
+//              with Enter (hex, 1 to 8 digits). Up to 4.
+//   d400b0     delete the breakpoint at 0x400b0, finish with
+//              Enter
+//   d          (then Enter, no address) delete all breakpoints
 //   p          print the PC
 //
 // Every answer is one line: a word and a hex number, e.g.
@@ -21,8 +23,11 @@
 //   STEP 000400B4     one step done, next instruction 0x400B4
 //   BRK  00040108     breakpoint reached
 //   RUN  000400B4     CPU is running again
-//   SET  00040108     breakpoint set
+//   SET  00040108     breakpoint added
+//   FULL 00040108     not added: all 4 breakpoints in use
 //   DEL  00040108     breakpoint deleted
+//   NONE 00040108     not deleted: there is no breakpoint there
+//   CLR  00000000     all breakpoints deleted
 //   PC   000400B4     answer to "p"
 // =============================================================
 
@@ -41,9 +46,10 @@ module debug_uart #(
     output logic        cmd_step,
     output logic        cmd_continue,
     output logic        cmd_set_break,
-    output logic        cmd_clear_break,
+    output logic        cmd_clear_break,   // "d" + address
+    output logic        cmd_clear_all,     // "d" alone
     output logic        cmd_print_pc,
-    output logic [31:0] break_address_out,
+    output logic [31:0] address_out,       // address typed after "b" or "d"
 
     // Reply from the debug unit
     input logic        reply_in,
@@ -106,10 +112,12 @@ module debug_uart #(
     // Command decoder
     //
     // Normally every byte is one command letter.
-    // After "b" we collect hex digits until Enter.
+    // After "b" or "d" we collect hex digits until Enter.
     // =========================================================
 
-    logic        reading_address;   // 1 = after "b", collecting digits
+    logic        reading_address;   // 1 = after "b" or "d", collecting digits
+    logic [7:0]  address_command;   // the letter that started it: "b" or "d"
+    logic        got_digit;         // 1 = at least one digit typed
     logic [31:0] address;           // digits collected so far
 
     always_ff @(posedge clk) begin
@@ -120,12 +128,15 @@ module debug_uart #(
         cmd_continue    <= 1'b0;
         cmd_set_break   <= 1'b0;
         cmd_clear_break <= 1'b0;
+        cmd_clear_all   <= 1'b0;
         cmd_print_pc    <= 1'b0;
 
         if (rst) begin
-            reading_address   <= 1'b0;
-            address           <= 32'b0;
-            break_address_out <= 32'b0;
+            reading_address <= 1'b0;
+            address_command <= 8'b0;
+            got_digit       <= 1'b0;
+            address         <= 32'b0;
+            address_out     <= 32'b0;
         end
 
         else if (got_byte) begin
@@ -133,15 +144,25 @@ module debug_uart #(
             if (reading_address) begin
                 // Hex digit: add it at the right end
                 if (is_hex(rx_byte)) begin
-                    address <= {address[27:0], hex_value(rx_byte)};
+                    address   <= {address[27:0], hex_value(rx_byte)};
+                    got_digit <= 1'b1;
                 end
-                // Enter: the address is complete
+
+                // Enter: the command is complete
                 else if (rx_byte == 8'h0D || rx_byte == 8'h0A) begin
-                    break_address_out <= address;
-                    cmd_set_break     <= 1'b1;
-                    reading_address   <= 1'b0;
+                    reading_address <= 1'b0;
+                    address_out     <= address;
+
+                    if (address_command == "b") begin
+                        if (got_digit) cmd_set_break <= 1'b1;   // "b" + Enter alone does nothing
+                    end
+                    else begin
+                        if (got_digit) cmd_clear_break <= 1'b1; // "d400b0": delete one
+                        else           cmd_clear_all   <= 1'b1; // "d": delete all
+                    end
                 end
-                // Anything else: forget the half-typed address
+
+                // Anything else: forget the half-typed command
                 else begin
                     reading_address <= 1'b0;
                 end
@@ -149,13 +170,14 @@ module debug_uart #(
 
             else begin
                 case (rx_byte)
-                    "h": cmd_halt        <= 1'b1;
-                    "s": cmd_step        <= 1'b1;
-                    "c": cmd_continue    <= 1'b1;
-                    "d": cmd_clear_break <= 1'b1;
-                    "p": cmd_print_pc    <= 1'b1;
-                    "b": begin
+                    "h": cmd_halt     <= 1'b1;
+                    "s": cmd_step     <= 1'b1;
+                    "c": cmd_continue <= 1'b1;
+                    "p": cmd_print_pc <= 1'b1;
+                    "b", "d": begin
                         reading_address <= 1'b1;
+                        address_command <= rx_byte;
+                        got_digit       <= 1'b0;
                         address         <= 32'b0;
                     end
                     default: ;   // unknown letters (and Enter) are ignored
