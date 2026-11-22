@@ -1,0 +1,288 @@
+// =============================================================
+// DEBUG UART
+//
+// The "keyboard and screen" of the debugger. It reads the
+// commands you type in a serial terminal and sends back the
+// answers of the debug unit.
+//
+// Commands (type them in the terminal):
+//
+//   h          halt the CPU
+//   s          step: run one instruction
+//   c          continue running
+//   b400b0     set breakpoint at address 0x400b0, finish with
+//              Enter. (hex, 1 to 8 digits)
+//   d          delete the breakpoint
+//   p          print the PC
+//
+// Every answer is one line: a word and a hex number, e.g.
+//
+//   HALT 000400B0     CPU halted, next instruction at 0x400B0
+//   STEP 000400B4     one step done, next instruction 0x400B4
+//   BRK  00040108     breakpoint reached
+//   RUN  000400B4     CPU is running again
+//   SET  00040108     breakpoint set
+//   DEL  00040108     breakpoint deleted
+//   PC   000400B4     answer to "p"
+// =============================================================
+
+module debug_uart #(
+    parameter int CLKS_PER_BIT
+) (
+    input logic clk,
+    input logic rst,
+
+    // Serial lines
+    input  logic rx_serial_in,
+    output logic tx_serial_out,
+
+    // Commands to the debug unit (one-cycle pulses)
+    output logic        cmd_halt,
+    output logic        cmd_step,
+    output logic        cmd_continue,
+    output logic        cmd_set_break,
+    output logic        cmd_clear_break,
+    output logic        cmd_print_pc,
+    output logic [31:0] break_address_out,
+
+    // Reply from the debug unit
+    input logic        reply_in,
+    input logic [31:0] reply_word_in,
+    input logic [31:0] reply_value_in
+);
+
+    // =========================================================
+    // Receive: one byte at a time
+    // =========================================================
+
+    logic [7:0] rx_byte;
+    logic       rx_done;
+    logic       rx_error;
+
+    uart_rx #(
+        .CLKS_PER_BIT(CLKS_PER_BIT)
+    ) receiver (
+        .clk(clk),
+        .rst(rst),
+        .rx_serial_in(rx_serial_in),
+        .rx_byte_out(rx_byte),
+        .rx_done_out(rx_done),
+        .rx_error_out(rx_error)
+    );
+
+    // A new, error-free byte has arrived
+    logic got_byte;
+    assign got_byte = rx_done && !rx_error;
+
+
+    // =========================================================
+    // Hex helpers
+    // =========================================================
+
+    // Is this ASCII character a hex digit (0-9, a-f, A-F)?
+    function automatic logic is_hex(input logic [7:0] c);
+        return (c >= "0" && c <= "9") || (c >= "a" && c <= "f") || (c >= "A" && c <= "F");
+    endfunction
+
+    // ASCII hex digit -> its value 0..15
+    //   "0".."9" are 0x30..0x39: the low 4 bits are the value
+    //   "a".."f" are 0x61..0x66, "A".."F" are 0x41..0x46:
+    //   the low 4 bits are 1..6, so add 9 to get 10..15
+    function automatic logic [3:0] hex_value(input logic [7:0] c);
+        if (c <= "9") return c[3:0];
+        else          return c[3:0] + 4'd9;
+    endfunction
+
+    // Value 0..15 -> ASCII hex digit (upper case)
+    //   0..9   -> 0x30 + v  ("0".."9")
+    //   10..15 -> 0x37 + v  ("A".."F", because "A" = 0x41 = 0x37 + 10)
+    function automatic logic [7:0] hex_char(input logic [3:0] v);
+        if (v < 4'd10) return 8'h30 + {4'b0, v};
+        else           return 8'h37 + {4'b0, v};
+    endfunction
+
+
+    // =========================================================
+    // Command decoder
+    //
+    // Normally every byte is one command letter.
+    // After "b" we collect hex digits until Enter.
+    // =========================================================
+
+    logic        reading_address;   // 1 = after "b", collecting digits
+    logic [31:0] address;           // digits collected so far
+
+    always_ff @(posedge clk) begin
+
+        // All commands are pulses: 0 unless set below
+        cmd_halt        <= 1'b0;
+        cmd_step        <= 1'b0;
+        cmd_continue    <= 1'b0;
+        cmd_set_break   <= 1'b0;
+        cmd_clear_break <= 1'b0;
+        cmd_print_pc    <= 1'b0;
+
+        if (rst) begin
+            reading_address   <= 1'b0;
+            address           <= 32'b0;
+            break_address_out <= 32'b0;
+        end
+
+        else if (got_byte) begin
+
+            if (reading_address) begin
+                // Hex digit: add it at the right end
+                if (is_hex(rx_byte)) begin
+                    address <= {address[27:0], hex_value(rx_byte)};
+                end
+                // Enter: the address is complete
+                else if (rx_byte == 8'h0D || rx_byte == 8'h0A) begin
+                    break_address_out <= address;
+                    cmd_set_break     <= 1'b1;
+                    reading_address   <= 1'b0;
+                end
+                // Anything else: forget the half-typed address
+                else begin
+                    reading_address <= 1'b0;
+                end
+            end
+
+            else begin
+                case (rx_byte)
+                    "h": cmd_halt        <= 1'b1;
+                    "s": cmd_step        <= 1'b1;
+                    "c": cmd_continue    <= 1'b1;
+                    "d": cmd_clear_break <= 1'b1;
+                    "p": cmd_print_pc    <= 1'b1;
+                    "b": begin
+                        reading_address <= 1'b1;
+                        address         <= 32'b0;
+                    end
+                    default: ;   // unknown letters (and Enter) are ignored
+                endcase
+            end
+        end
+    end
+
+
+    // =========================================================
+    // Reply sender
+    //
+    // Sends one line of 15 bytes:
+    //   4 letters, a space, 8 hex digits, "\r\n"
+    // e.g. "HALT 000400B0\r\n"
+    //
+    // A reply that arrives while a line is still being sent
+    // waits in a "mailbox" and is sent right after.
+    // (Example: "c" answers "RUN", and the breakpoint is hit a
+    //  few cycles later, while "RUN" is still being sent.)
+    // =========================================================
+
+    localparam int LINE_LENGTH = 15;
+
+    // Mailbox: the next reply to send
+    logic        mailbox_full;
+    logic [31:0] mailbox_word;
+    logic [31:0] mailbox_value;
+
+    logic        sending;
+    logic [3:0]  byte_index;     // which byte of the line is next
+    logic [31:0] line_word;
+    logic [31:0] line_value;
+    logic        waiting_for_tx; // 1 = byte handed over, wait until done
+
+    // The byte at position byte_index of the line
+    logic [7:0] line_byte;
+
+    always_comb begin
+        case (byte_index)
+            4'd0:    line_byte = line_word[31:24];
+            4'd1:    line_byte = line_word[23:16];
+            4'd2:    line_byte = line_word[15:8];
+            4'd3:    line_byte = line_word[7:0];
+            4'd4:    line_byte = " ";
+            4'd5:    line_byte = hex_char(line_value[31:28]);
+            4'd6:    line_byte = hex_char(line_value[27:24]);
+            4'd7:    line_byte = hex_char(line_value[23:20]);
+            4'd8:    line_byte = hex_char(line_value[19:16]);
+            4'd9:    line_byte = hex_char(line_value[15:12]);
+            4'd10:   line_byte = hex_char(line_value[11:8]);
+            4'd11:   line_byte = hex_char(line_value[7:4]);
+            4'd12:   line_byte = hex_char(line_value[3:0]);
+            4'd13:   line_byte = 8'h0D;   // "\r"
+            default: line_byte = 8'h0A;   // "\n"
+        endcase
+    end
+
+    logic tx_start;
+    logic tx_done;
+    logic tx_active;
+
+    // Hand over the next byte when the transmitter is free
+    assign tx_start = sending && !waiting_for_tx && !tx_active;
+
+    uart_tx #(
+        .CLKS_PER_BIT(CLKS_PER_BIT)
+    ) transmitter (
+        .clk(clk),
+        .rst(rst),
+        .tx_start_in(tx_start),
+        .tx_byte_in(line_byte),
+        .tx_serial_out(tx_serial_out),
+        .tx_done_out(tx_done),
+        .tx_active_out(tx_active)
+    );
+
+    // Put every new reply into the mailbox
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            mailbox_full  <= 1'b0;
+            mailbox_word  <= 32'b0;
+            mailbox_value <= 32'b0;
+        end
+        else if (reply_in) begin
+            mailbox_full  <= 1'b1;
+            mailbox_word  <= reply_word_in;
+            mailbox_value <= reply_value_in;
+        end
+        else if (!sending) begin
+            mailbox_full  <= 1'b0;   // the sender takes it now (below)
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            sending        <= 1'b0;
+            waiting_for_tx <= 1'b0;
+            byte_index     <= 4'd0;
+            line_word      <= 32'b0;
+            line_value     <= 32'b0;
+        end
+
+        // Start a new line with the reply from the mailbox
+        else if (!sending) begin
+            if (mailbox_full) begin
+                sending    <= 1'b1;
+                byte_index <= 4'd0;
+                line_word  <= mailbox_word;
+                line_value <= mailbox_value;
+            end
+        end
+
+        // Byte was handed over: wait until it is sent
+        else if (tx_start) begin
+            waiting_for_tx <= 1'b1;
+        end
+
+        // Byte is sent: go to the next one, or stop at the end
+        else if (waiting_for_tx && tx_done) begin
+            waiting_for_tx <= 1'b0;
+
+            if (byte_index == 4'(LINE_LENGTH - 1))
+                sending <= 1'b0;
+            else
+                byte_index <= byte_index + 4'd1;
+        end
+    end
+
+endmodule

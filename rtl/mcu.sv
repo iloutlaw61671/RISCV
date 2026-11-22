@@ -104,6 +104,9 @@ module mcu #(
         test_interrupt
     };
 
+    // For the debugger
+    logic pipeline_empty;
+
     // Instantiate CPU
     cpu cpu(
         .clk(clk),
@@ -111,7 +114,87 @@ module mcu #(
         .memory_fetch_port(fetch_bus.master),
         .memory_mem_port(mem_bus.master),
         .external_interrupt_in(external_interrupt),
-        .timer_interrupt_in(timer_interrupt)
+        .timer_interrupt_in(timer_interrupt),
+        .pipeline_empty_out(pipeline_empty)
+    );
+
+    // --------------------------------------------------------------------------------------------
+    // |                                         Debugger                                         |
+    // --------------------------------------------------------------------------------------------
+    //
+    // Switch SW15 on = debug mode:
+    //   - the UART belongs to the debugger (the program's UART
+    //     sees nothing and sends nothing)
+    //   - LED15 lights up while the CPU is halted
+    //
+    // The debug unit sits on the fetch bus between CPU and RAM:
+    //   CPU fetch_bus ---> debug_unit ---> ram_fetch_bus ---> RAM
+
+    logic debug_mode;
+    assign debug_mode = switches[15];
+
+    wishbone_interface ram_fetch_bus();
+
+    // UART lines: debugger or program, chosen by debug_mode
+    logic program_uart_rx;
+    logic program_uart_tx;
+    logic debug_uart_rx;
+    logic debug_uart_tx;
+
+    assign program_uart_rx = debug_mode ? 1'b1 : uart_rx;   // 1 = idle line
+    assign debug_uart_rx   = debug_mode ? uart_rx : 1'b1;
+    assign uart_tx         = debug_mode ? debug_uart_tx : program_uart_tx;
+
+    // Commands and replies between debug_uart and debug_unit
+    logic        cmd_halt;
+    logic        cmd_step;
+    logic        cmd_continue;
+    logic        cmd_set_break;
+    logic        cmd_clear_break;
+    logic        cmd_print_pc;
+    logic [31:0] break_address;
+    logic        reply;
+    logic [31:0] reply_word;
+    logic [31:0] reply_value;
+    logic        cpu_halted;
+
+    debug_uart #(
+        .CLKS_PER_BIT(int'(CLK_FREQUENCY_MHZ * 1_000_000.0 / UART_BAUD_RATE))
+    ) debugger_uart (
+        .clk(clk),
+        .rst(rst),
+        .rx_serial_in(debug_uart_rx),
+        .tx_serial_out(debug_uart_tx),
+        .cmd_halt(cmd_halt),
+        .cmd_step(cmd_step),
+        .cmd_continue(cmd_continue),
+        .cmd_set_break(cmd_set_break),
+        .cmd_clear_break(cmd_clear_break),
+        .cmd_print_pc(cmd_print_pc),
+        .break_address_out(break_address),
+        .reply_in(reply),
+        .reply_word_in(reply_word),
+        .reply_value_in(reply_value)
+    );
+
+    debug_unit debugger (
+        .clk(clk),
+        .rst(rst),
+        .debug_mode(debug_mode),
+        .cpu_fetch(fetch_bus.slave),
+        .ram_fetch(ram_fetch_bus.master),
+        .pipeline_empty(pipeline_empty),
+        .cmd_halt(cmd_halt),
+        .cmd_step(cmd_step),
+        .cmd_continue(cmd_continue),
+        .cmd_set_break(cmd_set_break),
+        .cmd_clear_break(cmd_clear_break),
+        .cmd_print_pc(cmd_print_pc),
+        .break_address_in(break_address),
+        .reply_out(reply),
+        .reply_word_out(reply_word),
+        .reply_value_out(reply_value),
+        .halted_out(cpu_halted)
     );
 
     // --------------------------------------------------------------------------------------------
@@ -157,9 +240,14 @@ module mcu #(
     ) ram (
         .clk(clk_mem),
         .rst(rst),
-        .port_a(fetch_bus.slave),
+        .port_a(ram_fetch_bus.slave),   // fetches come through the debugger
         .port_b(mem_bus_slaves[0])
     );
+
+    // LEDs: in debug mode LED15 shows "CPU halted"
+    logic [15:0] program_leds;
+
+    assign leds = debug_mode ? {cpu_halted, program_leds[14:0]} : program_leds;
 
     wishbone_leds #(
         .ADDRESS(LEDS_START),
@@ -167,7 +255,7 @@ module mcu #(
     ) wb_leds (
         .clk(clk),
         .rst(rst),
-        .leds(leds),
+        .leds(program_leds),
         .wishbone(mem_bus_slaves[1])
     );
 
@@ -210,8 +298,8 @@ module mcu #(
     ) wb_uart (
         .clk(clk),
         .rst(rst),
-        .rx_serial_in(uart_rx),
-        .tx_serial_out(uart_tx),
+        .rx_serial_in(program_uart_rx),
+        .tx_serial_out(program_uart_tx),
         .interrupt(uart_interrupt),
         .wishbone(mem_bus_slaves[5])
     );

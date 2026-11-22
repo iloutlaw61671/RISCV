@@ -17,7 +17,10 @@ module cpu (
     wishbone_interface.master memory_mem_port,
 
      input logic external_interrupt_in,
-     input logic timer_interrupt_in
+     input logic timer_interrupt_in,
+
+     // For the debugger: 1 = no instruction inside the pipeline
+     output logic pipeline_empty_out
 
 );
 
@@ -206,6 +209,17 @@ writeback_stage writeback(
         .status_backwards_out        (STATUS_BACKWARDS_WRITEBACK_TO_MEMORY),
         .jump_address_backwards_out  (JUMP_ADDRESS_WRITEBACK_TO_MEMORY)
 );
+
+// -----------------------------------------------------
+// For the debugger: the pipeline is empty when every
+// stage passes a BUBBLE to the next one.
+// -----------------------------------------------------
+
+assign pipeline_empty_out =
+    (STATUS_FORWARDS_FETCH_TO_DECODE     == pipeline_status::BUBBLE) &&
+    (STATUS_FORWARDS_DECODE_TO_EXECUTE   == pipeline_status::BUBBLE) &&
+    (STATUS_FORWARDS_EXECUTE_TO_MEMORY   == pipeline_status::BUBBLE) &&
+    (STATUS_FORWARDS_MEMORY_TO_WRITEBACK == pipeline_status::BUBBLE);
 
 // -----------------------------------------------------
 // Waveform generation
