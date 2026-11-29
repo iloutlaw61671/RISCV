@@ -23,7 +23,11 @@ module decode_stage (
     output pipeline_status::backwards_t status_backwards_out,
 
     input  logic [31:0] jump_address_backwards_in,
-    output logic [31:0] jump_address_backwards_out
+    output logic [31:0] jump_address_backwards_out,
+
+    // For the debugger: read any register (only used while halted)
+    input  logic [4:0]  debug_register_address_in,
+    output logic [31:0] debug_register_data_out
 );
 
 
@@ -65,7 +69,11 @@ module decode_stage (
         .write_enable  (
             wb_forwarding_in.data_valid &&
             (wb_forwarding_in.address != 5'b0)
-        )
+        ),
+
+        // Read for the debugger
+        .debug_read_address (debug_register_address_in),
+        .debug_read_data    (debug_register_data_out)
     );
 
 

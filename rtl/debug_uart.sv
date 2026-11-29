@@ -16,6 +16,7 @@
 //              Enter
 //   d          (then Enter, no address) delete all breakpoints
 //   p          print the PC
+//   r          print all 32 registers (only while halted)
 //
 // Every answer is one line: a word and a hex number, e.g.
 //
@@ -29,6 +30,14 @@
 //   NONE 00040108     not deleted: there is no breakpoint there
 //   CLR  00000000     all breakpoints deleted
 //   PC   000400B4     answer to "p"
+//
+// After every step, and after "r", 32 more lines follow:
+// one per register, from x0 to x31, e.g.
+//
+//   x0   00000000
+//   x1   0000002A
+//   ...
+//   x31  00000000
 // =============================================================
 
 module debug_uart #(
@@ -49,12 +58,18 @@ module debug_uart #(
     output logic        cmd_clear_break,   // "d" + address
     output logic        cmd_clear_all,     // "d" alone
     output logic        cmd_print_pc,
+    output logic        cmd_print_registers,
     output logic [31:0] address_out,       // address typed after "b" or "d"
 
     // Reply from the debug unit
     input logic        reply_in,
     input logic [31:0] reply_word_in,
-    input logic [31:0] reply_value_in
+    input logic [31:0] reply_value_in,
+
+    // 1 = a new reply can be taken now without losing one.
+    // The debug unit uses this to send the 32 register lines
+    // one after the other.
+    output logic       reply_ready_out
 );
 
     // =========================================================
@@ -130,6 +145,7 @@ module debug_uart #(
         cmd_clear_break <= 1'b0;
         cmd_clear_all   <= 1'b0;
         cmd_print_pc    <= 1'b0;
+        cmd_print_registers <= 1'b0;
 
         if (rst) begin
             reading_address <= 1'b0;
@@ -174,6 +190,7 @@ module debug_uart #(
                     "s": cmd_step     <= 1'b1;
                     "c": cmd_continue <= 1'b1;
                     "p": cmd_print_pc <= 1'b1;
+                    "r": cmd_print_registers <= 1'b1;
                     "b", "d": begin
                         reading_address <= 1'b1;
                         address_command <= rx_byte;
@@ -254,6 +271,10 @@ module debug_uart #(
         .tx_done_out(tx_done),
         .tx_active_out(tx_active)
     );
+
+    // A new reply fits if the mailbox is empty and no reply is
+    // arriving right now (that one would fill the mailbox).
+    assign reply_ready_out = !mailbox_full && !reply_in;
 
     // Put every new reply into the mailbox
     always_ff @(posedge clk) begin

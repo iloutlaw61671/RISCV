@@ -105,7 +105,9 @@ module mcu #(
     };
 
     // For the debugger
-    logic pipeline_empty;
+    logic        pipeline_empty;
+    logic [4:0]  debug_register_address;   // which register the debugger reads
+    logic [31:0] debug_register_data;      // its value
 
     // Instantiate CPU
     cpu cpu(
@@ -115,7 +117,9 @@ module mcu #(
         .memory_mem_port(mem_bus.master),
         .external_interrupt_in(external_interrupt),
         .timer_interrupt_in(timer_interrupt),
-        .pipeline_empty_out(pipeline_empty)
+        .pipeline_empty_out(pipeline_empty),
+        .debug_register_address_in(debug_register_address),
+        .debug_register_data_out(debug_register_data)
     );
 
     // --------------------------------------------------------------------------------------------
@@ -153,8 +157,10 @@ module mcu #(
     logic        cmd_clear_break;
     logic        cmd_clear_all;
     logic        cmd_print_pc;
+    logic        cmd_print_registers;
     logic [31:0] typed_address;
     logic        reply;
+    logic        reply_ready;   // 1 = debug_uart can take the next reply
     logic [31:0] reply_word;
     logic [31:0] reply_value;
     logic        cpu_halted;
@@ -173,10 +179,12 @@ module mcu #(
         .cmd_clear_break(cmd_clear_break),
         .cmd_clear_all(cmd_clear_all),
         .cmd_print_pc(cmd_print_pc),
+        .cmd_print_registers(cmd_print_registers),
         .address_out(typed_address),
         .reply_in(reply),
         .reply_word_in(reply_word),
-        .reply_value_in(reply_value)
+        .reply_value_in(reply_value),
+        .reply_ready_out(reply_ready)
     );
 
     debug_unit debugger (
@@ -193,7 +201,11 @@ module mcu #(
         .cmd_clear_break(cmd_clear_break),
         .cmd_clear_all(cmd_clear_all),
         .cmd_print_pc(cmd_print_pc),
+        .cmd_print_registers(cmd_print_registers),
         .address_in(typed_address),
+        .reply_ready(reply_ready),
+        .register_address_out(debug_register_address),
+        .register_data_in(debug_register_data),
         .reply_out(reply),
         .reply_word_out(reply_word),
         .reply_value_out(reply_value),

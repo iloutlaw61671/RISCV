@@ -10,7 +10,12 @@ module register_file (
 
     input logic [4:0]  write_address,
     input logic [31:0] write_data,
-    input logic        write_enable
+    input logic        write_enable,
+
+    // Extra read port for the debugger, so it can show the
+    // registers while the CPU is halted. Decode never uses it.
+    input  logic [4:0]  debug_read_address,
+    output logic [31:0] debug_read_data
 );
 
     // 32 general-purpose registers: x0 to x31
@@ -34,6 +39,12 @@ module register_file (
             read_data2 = 32'b0;
         else
             read_data2 = registers[read_address2];
+
+
+        if (debug_read_address == 5'd0)
+            debug_read_data = 32'b0;
+        else
+            debug_read_data = registers[debug_read_address];
 
     end
 

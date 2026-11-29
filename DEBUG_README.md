@@ -29,21 +29,23 @@ Type one letter. You don't need to press Enter, except after `b` and `d`.
 | Command      | What it does                                         |
 |--------------|------------------------------------------------------|
 | `h`          | **Halt**: stop the CPU                               |
-| `s`          | **Step**: run one instruction, then stop again       |
+| `s`          | **Step**: run one instruction, then stop again. Also prints all 32 registers |
 | `c`          | **Continue**: run normally again                     |
 | `b400b0` + Enter | **Breakpoint**: stop when the CPU reaches address `0x400b0` (up to 4) |
 | `d400b0` + Enter | **Delete** the breakpoint at `0x400b0`           |
 | `d` + Enter  | **Delete all** breakpoints                           |
 | `p`          | **Print** the PC                                     |
+| `r`          | **Registers**: print all 32 registers                |
 
 Notes:
-- `s` and `c` only work while the CPU is halted.
+- `s`, `c` and `r` only work while the CPU is halted.
 - Up to 4 breakpoints. A 5th one is refused with `FULL`: delete
   one first.
 - Addresses are in hex, 1 to 8 digits, without `0x`. A typing
   mistake (any other character) cancels the command. Just type it
   again.
-- `b`, `d` and `p` work at any time, halted or running.
+- `b`, `d` and `p` work at any time, halted or running (but not
+  while the 32 register lines are still being sent).
 
 
 ## Answers
@@ -70,6 +72,35 @@ shows the line that is about to run.
 `SET`, `FULL`, `DEL` and `NONE` are different: their number is the
 breakpoint address you typed, not the PC.
 
+### Register lines
+
+After every `STEP` line, and after `r`, 32 more lines follow, one
+per register from `x0` to `x31`:
+
+```
+x0   00000000
+x1   0000002A
+x2   00041FF0
+...
+x31  00000000
+```
+
+The values are the ones at the PC that was just shown: every
+instruction before it has finished, the next one has not run yet.
+
+Register names in your disassembly (ABI names) and their numbers:
+
+| ABI name | x-number | | ABI name | x-number |
+|----------|----------|-|----------|----------|
+| `zero`   | `x0`     | | `a0`-`a1` | `x10`-`x11` |
+| `ra`     | `x1`     | | `a2`-`a7` | `x12`-`x17` |
+| `sp`     | `x2`     | | `s2`-`s11` | `x18`-`x27` |
+| `gp`     | `x3`     | | `t3`-`t6` | `x28`-`x31` |
+| `tp`     | `x4`     | | | |
+| `t0`-`t2` | `x5`-`x7` | | | |
+| `s0` (`fp`) | `x8`  | | | |
+| `s1`     | `x9`     | | | |
+
 
 ## Example session
 
@@ -78,15 +109,20 @@ h                   you: halt
 HALT 00040084       CPU stopped, next instruction at 0x40084
 s                   you: step
 STEP 00040088
-s
-STEP 0004008C
+x0   00000000       ...followed by all 32 registers
+x1   00040010
+...
+x31  00000000
+r                   you: print the registers again
+x0   00000000
+...
 b400c0 + Enter      you: breakpoint at 0x400c0
 SET  000400C0
 c                   you: continue
-RUN  0004008C
+RUN  00040088
 BRK  000400C0       CPU stopped at the breakpoint
 s                   you: step over the breakpoint instruction
-STEP 000400C4
+STEP 000400C4       (+ the 32 register lines)
 d400c0 + Enter      you: delete the breakpoint
 DEL  000400C0
 c                   you: continue

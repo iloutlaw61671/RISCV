@@ -20,7 +20,11 @@ module cpu (
      input logic timer_interrupt_in,
 
      // For the debugger: 1 = no instruction inside the pipeline
-     output logic pipeline_empty_out
+     output logic pipeline_empty_out,
+
+     // For the debugger: read any register (only used while halted)
+     input  logic [4:0]  debug_register_address_in,
+     output logic [31:0] debug_register_data_out
 
 );
 
@@ -123,7 +127,10 @@ decode_stage decode(
         .status_backwards_out        (STATUS_BACKWARDS_DECODE_TO_FETCH),
 
         .jump_address_backwards_in   (JUMP_ADDRESS_EXECUTE_TO_DECODE),
-        .jump_address_backwards_out  (JUMP_ADDRESS_DECODE_TO_FETCH)
+        .jump_address_backwards_out  (JUMP_ADDRESS_DECODE_TO_FETCH),
+
+        .debug_register_address_in   (debug_register_address_in),
+        .debug_register_data_out     (debug_register_data_out)
 );
 
 

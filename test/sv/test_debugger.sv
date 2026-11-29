@@ -14,6 +14,9 @@
 //
 // The test checks the PC in every answer and the value of x1
 // (read directly from the register file).
+//
+// After every step (and after "r") the debugger also sends the
+// 32 registers, one line each: "x0   00000000" ... "x31  ...".
 // =============================================================
 
 module test_debugger;
@@ -109,6 +112,11 @@ module test_debugger;
         return mcu.cpu.decode.registers.registers[1];
     endfunction
 
+    // Put a value directly into a register of the CPU
+    task automatic set_register(input int n, input logic [31:0] value);
+        mcu.cpu.decode.registers.registers[n] = value;
+    endtask
+
     function automatic logic halted_led();
         return leds[15];
     endfunction
@@ -177,26 +185,47 @@ module test_debugger;
     // Check helpers
     // =========================================================
 
-    // Wait for the next answer line. It must start with "word".
-    // Returns the hex number of the line.
-    task automatic expect_reply(input string word, output logic [31:0] value);
-        string line;
-        int    waited = 0;
+    // Wait for the next answer line and take it out of the list
+    task automatic next_line(input string expected_word, output string line);
+        int waited = 0;
 
         while (lines.size() == 0) begin
             @(posedge clk);
             waited++;
             if (waited > 10000)
-                $fatal(1, "FAILED: no answer, expected \"%s ...\"", word);
+                $fatal(1, "FAILED: no answer, expected \"%s ...\"", expected_word);
         end
 
         line = lines.pop_front();
+
+        if (line.len() != 13 || line.substr(0, 3) != expected_word)
+            $fatal(1, "FAILED: expected \"%s ...\", got \"%s\"", expected_word, line);
+    endtask
+
+    // Wait for the next answer line. It must start with "word".
+    // Returns the hex number of the line.
+    task automatic expect_reply(input string word, output logic [31:0] value);
+        string line;
+        next_line(word, line);
         $display("  got:  \"%s\"", line);
-
-        if (line.len() != 13 || line.substr(0, 3) != word)
-            $fatal(1, "FAILED: expected \"%s ...\", got \"%s\"", word, line);
-
         value = line.substr(5, 12).atohex();
+    endtask
+
+    // The name at the start of a register line: "x5  ", "x31 "
+    function automatic string register_name(input int n);
+        if (n < 10) return $sformatf("x%0d  ", n);
+        else        return $sformatf("x%0d ", n);
+    endfunction
+
+    // Wait for the 32 register lines (x0 first, x31 last).
+    // Returns the 32 values: registers[5] is the value of x5.
+    task automatic expect_registers(output logic [31:0] registers [32]);
+        string line;
+        for (int n = 0; n < 32; n++) begin
+            next_line(register_name(n), line);
+            registers[n] = line.substr(5, 12).atohex();
+        end
+        $display("  got:  32 register lines, x0 to x31");
     endtask
 
     // There must be NO answer for the given number of cycles
@@ -232,6 +261,8 @@ module test_debugger;
     logic [31:0] new_pc;
     logic [31:0] value;
     logic [31:0] x1_before;
+    logic [31:0] registers [32];
+    int          wrong;
 
     initial begin
 
@@ -285,6 +316,7 @@ module test_debugger;
         // Each "s" runs exactly one instruction:
         //   at 0x40004 (addi): x1 + 1, next PC 0x40008
         //   at 0x40008 (jal):  x1 same, next PC 0x40004
+        // Every step is followed by the 32 register lines.
         // =====================================================
 
         $display("\nTEST 3: step");
@@ -292,6 +324,7 @@ module test_debugger;
             x1_before = x1();
             type_text("s");
             expect_reply("STEP", new_pc);
+            expect_registers(registers);
 
             if (pc == 32'h0004_0004) begin
                 check(new_pc == 32'h0004_0008, "addi stepped, next PC 0x40008");
@@ -382,6 +415,7 @@ module test_debugger;
         $display("\nTEST 7: step from the breakpoint");
         type_text("s");
         expect_reply("STEP", pc);
+        expect_registers(registers);
         check(pc == 32'h0004_0004, "jal stepped, next PC 0x40004");
 
 
@@ -481,13 +515,82 @@ module test_debugger;
 
 
         // =====================================================
-        // TEST 11: debug mode off
+        // TEST 11: print all registers with "r"
+        //
+        // Give every register its own value first, so we can
+        // see that each line shows the right register:
+        //   x2 = AB000002, x3 = AB000003, ..., x31 = AB00001F
+        // x0 is always 0. x1 is the loop counter.
+        // =====================================================
+
+        $display("\nTEST 11: print all registers");
+        for (int n = 2; n < 32; n++)
+            set_register(n, 32'hAB00_0000 + n);
+
+        type_text("r");
+        expect_registers(registers);
+
+        check(registers[0] == 0,     "x0  = 0");
+        check(registers[1] == x1(),  "x1  = the loop counter");
+        check(registers[2]  == 32'hAB00_0002, "x2  = AB000002");
+        check(registers[31] == 32'hAB00_001F, "x31 = AB00001F");
+
+        wrong = 0;
+        for (int n = 2; n < 32; n++)
+            if (registers[n] != 32'hAB00_0000 + n) wrong++;
+        check(wrong == 0, "x2 to x31 all show their own value");
+
+
+        // =====================================================
+        // TEST 12: the registers after a step
+        //
+        // Step until the addi (0x40004) is next. Then step it:
+        // the list must show x1 one higher. All other registers
+        // stay the same.
+        // =====================================================
+
+        $display("\nTEST 12: registers after a step");
+        if (pc == 32'h0004_0008) begin
+            type_text("s");                     // run the jal
+            expect_reply("STEP", pc);
+            expect_registers(registers);
+        end
+        check(pc == 32'h0004_0004, "the addi is next");
+
+        x1_before = x1();
+        type_text("s");                         // run: addi x1, x1, 1
+        expect_reply("STEP", pc);
+        expect_registers(registers);
+
+        check(registers[1] == x1_before + 1,  "x1 went up by 1");
+        check(registers[5] == 32'hAB00_0005,  "x5 did not change");
+
+
+        // =====================================================
+        // TEST 13: "r" while running does nothing
+        //
+        // While the CPU runs, the values change all the time,
+        // so "r" is ignored.
+        // =====================================================
+
+        $display("\nTEST 13: \"r\" while running");
+        type_text("c");
+        expect_reply("RUN ", value);
+        type_text("r");
+        expect_no_reply(3000);
+
+        type_text("h");
+        expect_reply("HALT", pc);
+
+
+        // =====================================================
+        // TEST 14: debug mode off
         //
         // SW15 off: the debugger lets go, the CPU runs on its
         // own (even though it was halted).
         // =====================================================
 
-        $display("\nTEST 11: debug mode off");
+        $display("\nTEST 14: debug mode off");
         x1_before = x1();
         switches_async[15] = 1'b0;
         repeat (500) @(posedge clk);
