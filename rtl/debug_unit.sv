@@ -25,10 +25,10 @@
 // Commands come from debug_uart (one-cycle pulses), replies
 // go back to debug_uart.
 //
-// Registers: after every step, and on "r", the 32 registers
-// are sent, one line each. The pipeline is empty at that
-// moment, so every instruction before has written its result:
-// the values are exactly the ones at this PC.
+// Registers: on "r" (only while halted), the 32 registers are
+// sent, one line each. The pipeline is empty at that moment,
+// so every instruction before has written its result: the
+// values are exactly the ones at this PC.
 // =============================================================
 
 module debug_unit (
@@ -391,12 +391,10 @@ module debug_unit (
                 end
 
                 // Wait until that instruction has finished, then
-                // report where the CPU is now, followed by the
-                // registers.
+                // report where the CPU is now.
                 STEP_WAIT: begin
                     if (pipeline_empty) begin
-                        state           <= SEND_REGS;
-                        register_index  <= 5'd0;
+                        state           <= HALTED;
                         reply_out       <= 1'b1;
                         reply_word_out  <= WORD_STEP;
                         reply_value_out <= next_pc;

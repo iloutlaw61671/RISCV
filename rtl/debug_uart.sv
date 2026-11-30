@@ -31,8 +31,8 @@
 //   CLR  00000000     all breakpoints deleted
 //   PC   000400B4     answer to "p"
 //
-// After every step, and after "r", 32 more lines follow:
-// one per register, from x0 to x31, e.g.
+// "r" answers with 32 lines: one per register, from x0 to
+// x31, e.g.
 //
 //   x0   00000000
 //   x1   0000002A

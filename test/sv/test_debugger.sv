@@ -15,8 +15,8 @@
 // The test checks the PC in every answer and the value of x1
 // (read directly from the register file).
 //
-// After every step (and after "r") the debugger also sends the
-// 32 registers, one line each: "x0   00000000" ... "x31  ...".
+// "r" makes the debugger send the 32 registers, one line
+// each: "x0   00000000" ... "x31  ...". A step does not.
 // =============================================================
 
 module test_debugger;
@@ -316,7 +316,6 @@ module test_debugger;
         // Each "s" runs exactly one instruction:
         //   at 0x40004 (addi): x1 + 1, next PC 0x40008
         //   at 0x40008 (jal):  x1 same, next PC 0x40004
-        // Every step is followed by the 32 register lines.
         // =====================================================
 
         $display("\nTEST 3: step");
@@ -324,7 +323,6 @@ module test_debugger;
             x1_before = x1();
             type_text("s");
             expect_reply("STEP", new_pc);
-            expect_registers(registers);
 
             if (pc == 32'h0004_0004) begin
                 check(new_pc == 32'h0004_0008, "addi stepped, next PC 0x40008");
@@ -415,7 +413,6 @@ module test_debugger;
         $display("\nTEST 7: step from the breakpoint");
         type_text("s");
         expect_reply("STEP", pc);
-        expect_registers(registers);
         check(pc == 32'h0004_0004, "jal stepped, next PC 0x40004");
 
 
@@ -542,24 +539,27 @@ module test_debugger;
 
 
         // =====================================================
-        // TEST 12: the registers after a step
+        // TEST 12: step, then "r"
         //
-        // Step until the addi (0x40004) is next. Then step it:
-        // the list must show x1 one higher. All other registers
+        // Step until the addi (0x40004) is next. Then step it.
+        // The step only answers "STEP": no register lines.
+        // Then "r" shows x1 one higher. All other registers
         // stay the same.
         // =====================================================
 
-        $display("\nTEST 12: registers after a step");
+        $display("\nTEST 12: step, then \"r\"");
         if (pc == 32'h0004_0008) begin
             type_text("s");                     // run the jal
             expect_reply("STEP", pc);
-            expect_registers(registers);
         end
         check(pc == 32'h0004_0004, "the addi is next");
 
         x1_before = x1();
         type_text("s");                         // run: addi x1, x1, 1
         expect_reply("STEP", pc);
+        expect_no_reply(3000);                  // no register lines after a step
+
+        type_text("r");
         expect_registers(registers);
 
         check(registers[1] == x1_before + 1,  "x1 went up by 1");

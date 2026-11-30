@@ -29,7 +29,7 @@ Type one letter. You don't need to press Enter, except after `b` and `d`.
 | Command      | What it does                                         |
 |--------------|------------------------------------------------------|
 | `h`          | **Halt**: stop the CPU                               |
-| `s`          | **Step**: run one instruction, then stop again. Also prints all 32 registers |
+| `s`          | **Step**: run one instruction, then stop again       |
 | `c`          | **Continue**: run normally again                     |
 | `b400b0` + Enter | **Breakpoint**: stop when the CPU reaches address `0x400b0` (up to 4) |
 | `d400b0` + Enter | **Delete** the breakpoint at `0x400b0`           |
@@ -74,8 +74,7 @@ breakpoint address you typed, not the PC.
 
 ### Register lines
 
-After every `STEP` line, and after `r`, 32 more lines follow, one
-per register from `x0` to `x31`:
+`r` answers with 32 lines, one per register from `x0` to `x31`:
 
 ```
 x0   00000000
@@ -85,8 +84,9 @@ x2   00041FF0
 x31  00000000
 ```
 
-The values are the ones at the PC that was just shown: every
-instruction before it has finished, the next one has not run yet.
+The values are the ones at the current PC (the one from the last
+`HALT`, `BRK` or `STEP` line): every instruction before it has
+finished, the next one has not run yet.
 
 Register names in your disassembly (ABI names) and their numbers:
 
@@ -109,20 +109,18 @@ h                   you: halt
 HALT 00040084       CPU stopped, next instruction at 0x40084
 s                   you: step
 STEP 00040088
-x0   00000000       ...followed by all 32 registers
+r                   you: print the registers
+x0   00000000       ...all 32 registers, x0 to x31
 x1   00040010
 ...
 x31  00000000
-r                   you: print the registers again
-x0   00000000
-...
 b400c0 + Enter      you: breakpoint at 0x400c0
 SET  000400C0
 c                   you: continue
 RUN  00040088
 BRK  000400C0       CPU stopped at the breakpoint
 s                   you: step over the breakpoint instruction
-STEP 000400C4       (+ the 32 register lines)
+STEP 000400C4
 d400c0 + Enter      you: delete the breakpoint
 DEL  000400C0
 c                   you: continue
@@ -177,7 +175,7 @@ Files:
 ## Limits
 
 - 4 breakpoints at most.
-- No viewing of registers or memory.
+- No viewing of memory.
 - While halted, interrupts still become pending, and the CPU takes
   them after you continue.
 - In debug mode the program cannot use the UART.
