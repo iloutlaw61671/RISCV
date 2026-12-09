@@ -157,22 +157,27 @@ module debug_uart #(
 
         else if (got_byte) begin
 
-            if (reading_address) begin
+            if (reading_address) 
+            begin
                 // Hex digit: add it at the right end
-                if (is_hex(rx_byte)) begin
+                if (is_hex(rx_byte))
+                 begin
                     address   <= {address[27:0], hex_value(rx_byte)};
                     got_digit <= 1'b1;
-                end
+                 end
 
                 // Enter: the command is complete
-                else if (rx_byte == 8'h0D || rx_byte == 8'h0A) begin
+                else if (rx_byte == 8'h0D || rx_byte == 8'h0A)
+                 begin
                     reading_address <= 1'b0;
                     address_out     <= address;
 
-                    if (address_command == "b") begin
+                    if (address_command == "b") 
+                    begin
                         if (got_digit) cmd_set_break <= 1'b1;   // "b" + Enter alone does nothing
                     end
-                    else begin
+                    else 
+                    begin
                         if (got_digit) cmd_clear_break <= 1'b1; // "d400b0": delete one
                         else           cmd_clear_all   <= 1'b1; // "d": delete all
                     end
@@ -207,33 +212,41 @@ module debug_uart #(
     // =========================================================
     // Reply sender
     //
-    // Sends one line of 15 bytes:
+    // Sends one answer as a line of 15 bytes:
     //   4 letters, a space, 8 hex digits, "\r\n"
     // e.g. "HALT 000400B0\r\n"
     //
-    // A reply that arrives while a line is still being sent
-    // waits in a "mailbox" and is sent right after.
-    // (Example: "c" answers "RUN", and the breakpoint is hit a
-    //  few cycles later, while "RUN" is still being sent.)
+    // It has two parts:
+    //
+    //   Mailbox     holds the next answer until the sender is
+    //               free. Needed because an answer can arrive
+    //               while a line is still being sent (example:
+    //               "c" answers "RUN", and a breakpoint is hit
+    //               while "RUN" is still going out).
+    //
+    //   Sender      a state machine that sends the line, one
+    //               byte after the other, through uart_tx.
     // =========================================================
 
     localparam int LINE_LENGTH = 15;
 
-    // Mailbox: the next reply to send
-    logic        mailbox_full;
-    logic [31:0] mailbox_word;
-    logic [31:0] mailbox_value;
 
-    logic        sending;
-    logic [3:0]  byte_index;     // which byte of the line is next
+    // ---------------------------------------------------------
+    // The line that is being sent right now
+    //
+    // line_word and line_value stay the same for all 15 bytes.
+    // byte_index says which byte of the line is next (0 to 14).
+    // ---------------------------------------------------------
+
     logic [31:0] line_word;
     logic [31:0] line_value;
-    logic        waiting_for_tx; // 1 = byte handed over, wait until done
+    logic [3:0]  byte_index;
 
     // The byte at position byte_index of the line
     logic [7:0] line_byte;
 
-    always_comb begin
+    always_comb
+    begin
         case (byte_index)
             4'd0:    line_byte = line_word[31:24];
             4'd1:    line_byte = line_word[23:16];
@@ -253,12 +266,42 @@ module debug_uart #(
         endcase
     end
 
+
+    // ---------------------------------------------------------
+    // Sender states
+    //
+    //   IDLE        nothing to send. When the mailbox has an
+    //               answer, take it out and copy it into the
+    //               line.
+    //   SEND_BYTE   give the next byte to uart_tx (one cycle)
+    //   WAIT_BYTE   wait until uart_tx has sent it, then go to
+    //               the next byte, or back to IDLE after the
+    //               last one
+    // ---------------------------------------------------------
+
+    typedef enum logic [1:0] {
+        IDLE,
+        SEND_BYTE,
+        WAIT_BYTE
+    } sender_state_t;
+
+    sender_state_t sender_state;
+
+    // Mailbox: the next answer to send
+    logic        mailbox_full;
+    logic [31:0] mailbox_word;
+    logic [31:0] mailbox_value;
+
+
+    // ---------------------------------------------------------
+    // uart_tx: sends one byte on the serial line
+    //
+    //   tx_start   1 for one cycle: "send line_byte now"
+    //   tx_done    1 for one cycle when the byte is sent
+    // ---------------------------------------------------------
+
     logic tx_start;
     logic tx_done;
-    logic tx_active;
-
-    // Hand over the next byte when the transmitter is free
-    assign tx_start = sending && !waiting_for_tx && !tx_active;
 
     uart_tx #(
         .CLKS_PER_BIT(CLKS_PER_BIT)
@@ -269,63 +312,112 @@ module debug_uart #(
         .tx_byte_in(line_byte),
         .tx_serial_out(tx_serial_out),
         .tx_done_out(tx_done),
-        .tx_active_out(tx_active)
+        .tx_active_out()        // not needed: SEND_BYTE only comes when uart_tx is free
     );
 
-    // A new reply fits if the mailbox is empty and no reply is
-    // arriving right now (that one would fill the mailbox).
-    assign reply_ready_out = !mailbox_full && !reply_in;
 
-    // Put every new reply into the mailbox
-    always_ff @(posedge clk) begin
-        if (rst) begin
+    // ---------------------------------------------------------
+    // Sender state machine (with the mailbox)
+    // ---------------------------------------------------------
+
+    always_ff @(posedge clk)
+    begin
+        if (rst)
+        begin
+            sender_state  <= IDLE;
+            byte_index    <= 4'd0;
+            line_word     <= 32'b0;
+            line_value    <= 32'b0;
             mailbox_full  <= 1'b0;
             mailbox_word  <= 32'b0;
             mailbox_value <= 32'b0;
         end
-        else if (reply_in) begin
-            mailbox_full  <= 1'b1;
-            mailbox_word  <= reply_word_in;
-            mailbox_value <= reply_value_in;
-        end
-        else if (!sending) begin
-            mailbox_full  <= 1'b0;   // the sender takes it now (below)
-        end
-    end
 
-    always_ff @(posedge clk) begin
-        if (rst) begin
-            sending        <= 1'b0;
-            waiting_for_tx <= 1'b0;
-            byte_index     <= 4'd0;
-            line_word      <= 32'b0;
-            line_value     <= 32'b0;
-        end
+        else
+        begin
+            case (sender_state)
 
-        // Start a new line with the reply from the mailbox
-        else if (!sending) begin
-            if (mailbox_full) begin
-                sending    <= 1'b1;
-                byte_index <= 4'd0;
-                line_word  <= mailbox_word;
-                line_value <= mailbox_value;
+                // An answer is waiting: take it out of the
+                // mailbox and start with the first byte.
+                IDLE:
+                begin
+                    if (mailbox_full)
+                    begin
+                        line_word    <= mailbox_word;
+                        line_value   <= mailbox_value;
+                        mailbox_full <= 1'b0;
+                        byte_index   <= 4'd0;
+                        sender_state <= SEND_BYTE;
+                    end
+                end
+
+                // uart_tx takes the byte in this cycle
+                // (tx_start is 1 in SEND_BYTE, see below).
+                SEND_BYTE:
+                begin
+                    sender_state <= WAIT_BYTE;
+                end
+
+                // Wait until the byte is out. Then the next
+                // byte, or done after the last one ("\n").
+                WAIT_BYTE:
+                begin
+                    if (tx_done)
+                    begin
+                        if (byte_index == 4'(LINE_LENGTH - 1))
+                        begin
+                            sender_state <= IDLE;
+                        end
+                        else
+                        begin
+                            byte_index   <= byte_index + 4'd1;
+                            sender_state <= SEND_BYTE;
+                        end
+                    end
+                end
+
+                default:
+                begin
+                    sender_state <= IDLE;
+                end
+
+            endcase
+
+            // A new answer from the debug unit goes into the
+            // mailbox. This comes after the case on purpose:
+            // if an answer arrives in the same cycle that IDLE
+            // empties the mailbox, the new answer is kept.
+            if (reply_in)
+            begin
+                mailbox_full  <= 1'b1;
+                mailbox_word  <= reply_word_in;
+                mailbox_value <= reply_value_in;
             end
         end
-
-        // Byte was handed over: wait until it is sent
-        else if (tx_start) begin
-            waiting_for_tx <= 1'b1;
-        end
-
-        // Byte is sent: go to the next one, or stop at the end
-        else if (waiting_for_tx && tx_done) begin
-            waiting_for_tx <= 1'b0;
-
-            if (byte_index == 4'(LINE_LENGTH - 1))
-                sending <= 1'b0;
-            else
-                byte_index <= byte_index + 4'd1;
-        end
     end
+
+
+    // ---------------------------------------------------------
+    // Outputs of the sender, per state
+    // ---------------------------------------------------------
+
+    always_comb
+    begin
+        case (sender_state)
+            SEND_BYTE: tx_start = 1'b1;   // send line_byte now
+            default:   tx_start = 1'b0;
+        endcase
+    end
+
+    // Tells the debug unit: "you can send me the next line now".
+    // Used while sending the 32 register lines, so none is lost.
+    //
+    // Ready when:
+    //   !mailbox_full   the mailbox has room
+    //   !reply_in       no line is on its way right now
+    //                   (a line takes one cycle to land in the
+    //                   mailbox, so the mailbox still looks
+    //                   empty in that cycle)
+    assign reply_ready_out = !mailbox_full && !reply_in;
 
 endmodule
